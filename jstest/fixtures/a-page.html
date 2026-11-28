@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>Vejret i Aarhus – testside</title>
+<style> .dc { font-size: 2em; } </style></head>
+<body>
+<h1 id="h">Kraftig regn rammer Østjylland i weekenden</h1>
+<p id="reord">I dag <a href="#" id="r0">spiser</a> <b id="r1">vi</b> fisk med kartofler.</p>
+<p id="tail">Først <a id="t0" href="#">den ene</a> og så <a id="t1" href="#">den anden</a> til sidst.</p>
+<p id="fb">Læs <a id="a3" href="#">hele artiklen</a> om <b id="b3">vejret</b>.</p>
+<p id="fblink">Se <a id="a4" href="#">hele listen</a> over <b id="b4">byerne</b> her.</p>
+<p id="dropcap"><span class="dc" id="dc">D</span>anmarks Meteorologiske Institut har udsendt et varsel om kraftig regn for store dele af Jylland.</p>
+<div contenteditable="true" id="ed"><p>Kære Mette, tak for billedet.</p><img id="edimg" alt="Billede af en hund i haven" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="> <a id="edlink" href="#" title="Gå til forsiden">forsiden</a></div>
+<pre id="pre" title="Eksempel på en kommando">vejr --varsel</pre>
+<p id="photo-p"><img id="photo" alt="Oversvømmet vej i Aarhus" width="20" height="20" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></p>
+<p id="nul">Det regner <b>meget</b> i Aarhus i dag.</p>
+<p id="bad">FEJLTEKST: denne sætning får motoren til at stoppe.</p>
+<p id="live">Opdateret for et minut siden.</p>
+<p id="stickyA">Denne tekst sætter siden tilbage med nodeValue.</p>
+<p id="stickyB">Denne tekst sætter siden tilbage med textContent.</p>
+<p id="attrp"><span id="tip" title="Klik for at læse mere">Mere om vejret i Jylland i dag.</span></p>
+<script>
+  // NUL inside a sentence with markup (the HTML parser drops it, so put it in by script).
+  const nul = document.getElementById("nul").firstChild;
+  nul.nodeValue = "Det\u0000 regner ";
+  window.liveNode = document.getElementById("live").firstChild;
+  // A page that puts its own text back. A: by changing the text node. B: by replacing the text (textContent).
+  window.resets = { A: 0, B: 0 };
+  window.startSticky = () => {
+    const A = document.getElementById("stickyA"), B = document.getElementById("stickyB");
+    const origA = A.textContent, origB = B.textContent;
+    new MutationObserver(() => { if (A.textContent !== origA && window.resets.A < 500) { window.resets.A++; A.firstChild.nodeValue = origA; } })
+      .observe(A, { subtree: true, characterData: true, childList: true });
+    new MutationObserver(() => { if (B.textContent !== origB && window.resets.B < 500) { window.resets.B++; B.textContent = origB; } })
+      .observe(B, { subtree: true, characterData: true, childList: true });
+  };
+</script>
+</body></html>
