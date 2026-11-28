@@ -1365,7 +1365,8 @@
         detectPage().then((d) => sendResponse({
           state: S.active && !S.stalled ? (S.stats && S.stats.doneAt ? "translated" : "translating") : (S.state === "error" ? "error" : "idle"),
           from: S.from, to: S.to, detected: d, url: location.href, stats: S.stats,
-          lastError: S.state === "error" ? S.lastError : null, // plain words for the popup (see CONTRACT.md)
+          // The reason in plain words for the popup, which adds its own "Try again." (CONTRACT.md 5, 6).
+          lastError: S.state === "error" && S.lastError ? S.lastError.replace(/\s*Try again( later)?\.$/, "") : null,
           host: location.hostname,
         }), (e) => sendResponse({ error: e.message }));
         return true;
