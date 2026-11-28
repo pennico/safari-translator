@@ -31,6 +31,30 @@ function options(select, codes, value, extra) {
   if (value) select.value = value;
 }
 
+/* The route for From → To: the background's own answer (engine method "route": the pairs, via, bytes to download,
+   with the installed-version rule of the engine) when it has one; this local guess from the model list otherwise. */
+const routes = new Map(); // "da-it" -> { route, via, need } | null (= no model)
+let routeCall = true; // false once the background says it has no "route" method
+
+function routeAnswer(from, to) {
+  const key = `${from}-${to}`;
+  if (routes.has(key)) return routes.get(key);
+  const local = routeFor(from, to);
+  const guess = local && { route: local, via: local.length > 1 ? langs.pivot : null,
+    need: local.filter((p) => !p.installed).reduce((s, p) => s + (p.downloadSize || 0), 0) };
+  if (routeCall && from !== to) {
+    routes.set(key, guess); // until the answer comes
+    engineCall("route", { from, to }).then((r) => {
+      routes.set(key, r && Array.isArray(r.route) ? { route: r.route, via: r.via || null, need: Number(r.need) || 0 } : null);
+      if (ui.from.value === from && ui.to.value === to) render();
+    }, (e) => {
+      if (/unknown engine method/i.test(e.message)) routeCall = false; // an older background: keep the guess
+      else routes.delete(key);
+    });
+  }
+  return guess;
+}
+
 function routeFor(from, to) {
   if (!langs || langs.error || from === to) return null;
   const pairs = new Map(langs.pairs.filter((p) => !p.orphan).map((p) => [`${p.from}-${p.to}`, p]));
@@ -97,7 +121,8 @@ function render() {
   }
   ui.main.className = "primary wide";
   ui.main.textContent = "Translate";
-  const route = routeFor(from, to);
+  const answer = routeAnswer(from, to);
+  const route = answer && answer.route;
   if (from === to) {
     ui.main.disabled = true;
     ui.main.textContent = `Already in ${nameOf(to)}`;
@@ -107,8 +132,8 @@ function render() {
     setNote(`No model for ${nameOf(from)} → ${nameOf(to)} yet.`);
   } else {
     ui.main.disabled = false;
-    const need = route.filter((p) => !p.installed).reduce((s, p) => s + p.downloadSize, 0);
-    const via = route.length > 1 ? ` via ${nameOf(langs.pivot)}` : "";
+    const need = answer.need;
+    const via = answer.via ? ` via ${nameOf(answer.via)}` : "";
     const d = status.detected;
     const what = d && d.lang === from ? `Detected ${nameOf(from)}${d.how === "html lang" ? " (page setting)" : ""}` : nameOf(from);
     const reason = (typeof status.lastError === "string" && status.lastError) || lastFailure;
@@ -147,6 +172,7 @@ ui.main.addEventListener("click", () => guarded(async () => {
     if (running) await bg({ type: "restoreTab", tabId: tab.id }); // "Stop" and "Show original" both put the page back
     else await bg({ type: "translateTab", tabId: tab.id, from: ui.from.value, to: ui.to.value });
   } catch (e) { lastFailure = e.message; }
+  routes.clear(); // what is on disk may have changed
   status = await tabStatus();
   render();
   if (status.state === "translating") poll();
@@ -178,7 +204,8 @@ async function saveAlwaysFrom() {
   const host = status && status.host;
   if (!hasSite(host)) return;
   const detected = status.detected && status.detected.lang;
-  settings.always[host] = { from: ui.from.value === detected ? "auto" : ui.from.value };
+  const pair = settings.always[host].pair; // the pair seen when the box was ticked: the only one that may download by itself
+  settings.always[host] = { from: ui.from.value === detected ? "auto" : ui.from.value, ...(pair ? { pair } : {}) };
   await setSettings({ always: settings.always });
 }
 
@@ -186,7 +213,7 @@ ui.always.addEventListener("change", () => guarded(async () => {
   const host = status && status.host;
   if (!host) return;
   if (ui.always.checked) {
-    settings.always[host] = { from: "auto" };
+    settings.always[host] = { from: "auto", pair: { from: ui.from.value, to: ui.to.value } };
     await saveAlwaysFrom();
   } else delete settings.always[host];
   await setSettings({ always: settings.always });
@@ -212,6 +239,7 @@ function showProgress(p) {
 
 api.runtime.onMessage.addListener((msg) => {
   if (!msg || msg.type !== "progress") return;
+  routes.clear();
   progress = { from: msg.from, to: msg.to, loaded: Number(msg.loaded) || 0, total: Number(msg.total) || 0, at: Date.now() };
   if (status && !status.error && (status.state === "translating" || status.state === "idle")) showProgress(progress);
 });

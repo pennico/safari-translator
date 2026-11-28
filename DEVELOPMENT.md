@@ -30,7 +30,7 @@ node unit.mjs                         # engine-output parser and model-list rule
 ./run.sh test.mjs                     # acceptance checks in headless Chromium; exit 0 = all passed
 ./run.sh speed.mjs [--url https://…]  # speed on the test article or a live page
 ./run.sh shots.mjs                    # screenshots of popup, page, bubble, Languages page → out/
-./run.sh webkit-engine.mjs            # the engine in WebKit (Safari's engine) next to Chromium
+./run.sh webkit-engine.mjs            # the engine in WebKit (Safari's engine) next to Chromium (see below)
 ```
 
 Things to know:
@@ -42,9 +42,12 @@ Things to know:
   browser's user agent instead. In Safari this doesn't arise.
 - The content script's isolated world is reached through the DevTools protocol (`contentEval` in `lib.mjs`). The
   bubble and the note live in a closed shadow root; `__stTranslatorDebug` exists only in that world.
-- `webkit-engine.mjs` runs Playwright's WebKit (WPE MiniBrowser). On a Linux host without root its many system
-  libraries (gstreamer, gtk4, Mesa EGL, glib-networking …) have to be unpacked into `jstest/.libs` like setup.sh does
-  for Chromium; `webkit-run.sh` then starts it with software EGL and only the GIO TLS module.
+- `webkit-engine.mjs` runs the engine in Playwright's WebKit. On a **Mac** it uses Playwright's own WebKit build
+  (`npx playwright install webkit` in `jstest/`, if setup.sh didn't already) and needs nothing else: `node
+  webkit-engine.mjs`. On **Linux** it is the WPE MiniBrowser: without root its many system libraries (gstreamer,
+  gtk4, Mesa EGL, glib-networking …) have to be unpacked into `jstest/.libs` like setup.sh does for Chromium, and
+  `webkit-run.sh` then starts it with software EGL and only the GIO TLS module; it stops with an error naming what
+  is missing.
 - Test pages are in `jstest/fixtures/` (Danish text written for the tests).
 
 ## Bundled engine files (extension/engine/vendor/)

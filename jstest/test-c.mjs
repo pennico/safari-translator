@@ -71,6 +71,13 @@ try {
   const after = await pop.evaluate(() => ({ note: document.getElementById("note").textContent, bar: !document.getElementById("progress").hidden }));
   check(results, "popup: after the download, Show original and no bar", !after.bar && /^Translated from/.test(after.note), JSON.stringify(after));
   await b.context.unroute(CDN);
+  // "Always translate" stores the pair shown when it was ticked (the only one that may download by itself, sec-7).
+  await pop.check("#always");
+  await sleep(300);
+  const al = await b.sw.evaluate(async () => (await chrome.storage.local.get("always")).always);
+  check(results, "popup: 'Always' stores the pair shown (sec-7)", al && al["127.0.0.1"] && al["127.0.0.1"].pair
+    && al["127.0.0.1"].pair.from === "da" && al["127.0.0.1"].pair.to === "en", JSON.stringify(al));
+  await pop.uncheck("#always");
   await pop.close();
 
   /* ---------- 3. Languages: failed download shown in its row ---------- */
