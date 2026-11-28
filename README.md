@@ -20,10 +20,12 @@ limits, works offline once a language is downloaded, and page text never leaves 
   assigned, which the popup shows) does the same as the button: translate with the detected language, press again for
   the original.
 - **Page translation**: the visible part first, then the rest. Links, bold and other inline markup stay where they
-  are, and the page's own elements are kept, so its buttons and links still work. Text added later (infinite scroll,
-  single-page apps) is translated as it appears; so are `title`, `alt`, `placeholder` and `aria-label`. Code,
-  `<pre>`, form fields, editable areas, `translate="no"` and `.notranslate` are left alone.
-- **Show original** puts back exactly what was there: the same text nodes, attributes and title.
+  are, and the page's own elements are kept, so its buttons and links still work. Text added or changed later
+  (infinite scroll, single-page apps, live counters) is translated as it appears; so are `title`, `alt`,
+  `placeholder` and `aria-label`, also when the page changes them. Code, `<pre>`, form fields, editable areas,
+  `translate="no"` and `.notranslate` are left alone. The page's `lang` becomes the target language while it is
+  translated, so VoiceOver reads it in the right voice.
+- **Show original** puts back exactly what was there: the same text nodes, attributes, title and `lang`.
 - **Right-click › Translate Selection**: a bubble next to the selection with the translation, changeable
   languages and Copy.
 - **Languages page**: target language, sites set to "always", the models on this Mac (size, delete), all
@@ -39,7 +41,8 @@ Mozilla's model list (Firefox's Remote Settings collection `translations-models-
 - Every model goes to or from English. Any other pair goes **through English**: Danish → Italian is
   Danish → English → Italian, with both models downloaded on first use.
 - Some languages have Mozilla's smallest ("tiny") models, Danish among them: fast and understandable, but rougher
-  than a big cloud service. When Mozilla ships a newer model, the Languages page offers it.
+  than a big cloud service. When Mozilla ships a newer model, the Languages page offers it as an Update; until you
+  take it, the model on the Mac keeps being used, also offline.
 
 Models are downloaded from Mozilla the first time a language is used, checked against Mozilla's SHA-256 (packed and
 unpacked), unpacked (zstd) and kept in the extension's storage. A language pair takes 14–45 MB per direction.
@@ -75,7 +78,9 @@ updating and uninstalling.
   want no requests while you translate.
 - No accounts, analytics or settings sync. Settings stay in Safari's extension storage.
 - The extension runs on all websites so that "Always translate" and right-click work everywhere, but it does nothing
-  on a page until you ask it to (or the site is set to "always").
+  on a page until you ask it to (or the site is set to "always"). On an "always" site it downloads by itself only the
+  language pair shown when you ticked the box; a page in another language asks first ("Translate from Swedish?
+  Downloads 14.6 MB from Mozilla.").
 
 ## How it works
 
@@ -97,8 +102,10 @@ page (content/content.js)  ── messages / port ──>  background (backgroun
 - **Text units**: a run of text and inline elements inside a block. Units with markup go to the engine in its HTML
   mode, with each inline element as a placeholder tag; the answer is read by a small parser, never inserted as HTML.
   If the elements come back in the same order only the text nodes change; in another order the same nodes are moved
-  (never iframes, media, form fields or custom elements); if the engine dropped a tag, that unit is translated text
-  node by text node.
+  (never iframes, media, form fields or custom elements), and Show original moves them back only while the page
+  hasn't rearranged them itself. If the engine empties a bold, italic or similar element, the words next to it are
+  moved back in; when that isn't possible the formatting stays empty and the word stands just outside it, so the
+  sentence stays whole. Only an emptied link, button or label makes that unit go text node by text node.
 - **Background lifetime**: Safari unloads an idle extension background after 30 seconds even while a reply is
   pending, so long calls (downloading and loading a model) use a port with progress messages.
 - **Bundled vs downloaded**: the engine (5 MB), fastText (1 MB) and its language model (0.9 MB) are bundled, because
@@ -126,9 +133,13 @@ Languages page has a speed check.
 - Quality depends on Mozilla's model for the language; the small ones are understandable, not polished. Names and
   link boundaries sometimes shift.
 - Text inside shadow DOM (web components), canvas and images is not translated, nor are `<select>` options.
-- Each frame translates itself; frames from other sites follow the tab.
-- A page that keeps rewriting text it was given back is left alone after 5 rewrites of the same element.
-- The engine's memory grows to 150–300 MB while translating; Safari frees it when it unloads the idle background.
+- Each frame translates itself (`about:blank` and `srcdoc` frames too); frames from other sites follow the tab.
+- A page that keeps putting its own text back over the translation is left alone after 5 rounds for the same block;
+  new text the page writes is always translated.
+- The engine holds at most one language pair plus the English pivot: about 150 MB for a direct pair, up to about
+  300 MB through English. Switching to another pair restarts it (0.2–0.5 s), and it is freed after 5 minutes idle.
+- A selection made inside the translation bubble can be seen by the page's own scripts (as any selection can);
+  the page cannot read the bubble otherwise.
 - macOS only for now (Apple's converter can add an iOS/iPadOS target later).
 
 ## Development

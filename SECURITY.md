@@ -27,9 +27,18 @@ content. There are no accounts, analytics or settings sync.
 
 **What a page can reach.** Web pages cannot message the extension: there is no
 `externally_connectable`, and its UI on the page (the selection bubble, the
-note) sits in a closed shadow root. The engine's output is treated as text: a
+note) sits in a closed shadow root. A selection made inside the bubble is
+still visible to the page's scripts, as any selection is; the bubble copies
+only through the clipboard API. The engine's output is treated as text: a
 small parser reads it, and it is never inserted as HTML, so a crafted
 translation can change words but cannot run script in the page.
+
+**Messages are checked by sender.** The background tells its own pages (popup,
+Languages page) from content scripts by the sender's URL. A content script
+acts only on its own tab (a tab id it sends is ignored), only the top frame
+can start or report a translation, and reading a tab's status or downloading
+and deleting models are allowed from the extension's pages only. This is
+defence in depth: web pages cannot send messages at all.
 
 **Models.** Models are downloaded on first use and checked against the SHA-256
 in Mozilla's model list, packed and unpacked; corrupt or truncated files are
@@ -37,6 +46,12 @@ refused. The list itself is trusted on its HTTPS connection to Mozilla: its
 content signature (which Firefox checks) is not verified yet, so someone who
 can rewrite that response can make the extension use a different model from
 the list. The output still stays text.
+
+**Downloads a page can cause.** A page cannot make the extension download by
+itself, except on a site you set to "Always translate": there only the
+language pair shown when you ticked the box downloads automatically. A page in
+another language gets a note asking first, so a page's `lang` cannot pull in
+other models.
 
 **Bundled code.** The engine is Mozilla's `bergamot-translator` WebAssembly
 build with Firefox's glue, pinned by hash in `tools/fetch-engine.mjs`; the
