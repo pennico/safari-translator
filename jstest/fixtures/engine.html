@@ -33,7 +33,7 @@ window.runEngine = async (texts) => {
     runs.push(Math.round(performance.now() - t));
     out.sample = r.texts[0];
   }
-  const h = await call("translate", { from: "da", to: "en", items: [{ text: 'Læs <span data-t="0">hele artiklen</span> om <b data-t="1">vejret</b>.', html: true }] });
+  const h = await call("translate", { from: "da", to: "en", items: [{ text: 'Læs <span data-t="0">hele artiklen</span> om <span data-t="1">vejret</span> i dag, tryk <kbd data-t="2">F5</kbd>.', html: true }] });
   out.html = h.texts[0];
   out.words = words;
   out.runsMs = runs;

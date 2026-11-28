@@ -1,4 +1,4 @@
-// Wave C (popup + Languages page) checks. usage: ./run.sh test-c.mjs   (exit code 0 = all passed)
+// Popup and Languages page checks. usage: ./run.sh test-popup.mjs   (exit code 0 = all passed)
 // 1. a page with a bogus <html lang> still gets language lists in the popup (sec-2);
 // 2. while a first-use download is held, the popup keeps the bar and "Downloading…" (ux-1) and the button reads "Stop" (Q13);
 // 3. a failed download on the Languages page shows its reason in the row and keeps focus in that row (ux-6).
@@ -21,7 +21,7 @@ async function openPopup(tabId) {
 try {
   /* ---------- 1. bad <html lang> ---------- */
   const bad = await b.context.newPage();
-  await bad.goto(srv.url + "c-badlang.html");
+  await bad.goto(srv.url + "bad-lang.html");
   await bad.waitForTimeout(300);
   const badTab = await tabIdOf(b.sw, bad);
   const p1 = await openPopup(badTab);
@@ -105,7 +105,7 @@ try {
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
   await mkdir(OUT, { recursive: true });
-  await writeFile(`${OUT}/test-c-results.json`, JSON.stringify({ when: new Date().toISOString(), results }, null, 2));
+  await writeFile(`${OUT}/test-popup-results.json`, JSON.stringify({ when: new Date().toISOString(), results }, null, 2));
   if (failed.length) console.log(b.logs.slice(-30).join("\n"));
   await b.close();
   srv.close();

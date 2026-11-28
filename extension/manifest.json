@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Translator for Safari",
   "short_name": "Translator",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Full-page translation in Safari, including languages Apple's translation doesn't support. Offline, on-device, with Mozilla's engine.",
   "icons": {
     "16": "icons/icon-16.png",

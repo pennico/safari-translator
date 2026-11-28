@@ -1,8 +1,9 @@
 // Shared helpers: a static server for fixtures, Chromium with extension/ loaded unpacked, and ways to drive it
 // the way the popup / shortcut / context menu do (through the extension's service worker).
-import { chromium } from "playwright";
+import { chromium, webkit } from "playwright";
 import { createServer } from "node:http";
 import { readFile, writeFile, mkdir, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join, dirname, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -52,7 +53,17 @@ export async function launch({ headless = true } = {}) {
   return { context, sw, id, logs, dir, close: async () => { await context.close(); await rm(dir, { recursive: true, force: true }); } };
 }
 
-/** The tab showing `page` (tab URLs are hidden without the "tabs" permission, so match by an id the page gets). */
+/** Playwright's WebKit (Safari's engine family). macOS, and Linux with the libraries installed (CI: `playwright
+ *  install --with-deps webkit`): Playwright's own launcher. Linux without root, where setup.sh unpacked the libraries
+ *  into .libs: through webkit-run.sh, which puts them on the library path. */
+export async function launchWebKit(opts = {}) {
+  if (process.platform === "linux" && (existsSync(join(HERE, ".libs", ".webkit-ready")) || existsSync(join(HERE, ".libs", "gio-tls")))) {
+    process.env.PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "1"; // the libraries come from .libs
+    return webkit.launch({ ...opts, executablePath: join(HERE, "webkit-run.sh") });
+  }
+  return webkit.launch(opts);
+}
+
 export const cdnStats = { cached: 0, fetched: 0 };
 async function cdnFromCache(route) {
   const url = new URL(route.request().url());
@@ -70,6 +81,7 @@ async function cdnFromCache(route) {
   await route.fulfill({ status: 200, body, headers: { "content-type": "application/octet-stream", "access-control-allow-origin": "*" } });
 }
 
+/** The tab showing `page` (tab URLs are hidden without the "tabs" permission, so match by an id the page gets). */
 export async function tabIdOf(sw, page) {
   await page.bringToFront();
   return sw.evaluate(async () => {

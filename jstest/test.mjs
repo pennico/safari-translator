@@ -16,10 +16,13 @@ try {
   /* ---------- engine, both hosts ---------- */
   const prep = await swCall(async () => {
     const t = performance.now();
+    const before = (await engineHost.call("route", { from: "da", to: "en" })).route[0].installed;
     await engineHost.call("prepare", { from: "da", to: "en" });
-    return Math.round(performance.now() - t);
+    const after = (await engineHost.call("route", { from: "da", to: "en" })).route[0].installed;
+    return { before, after, ms: Math.round(performance.now() - t) };
   });
-  check(results, "engine: da→en model ready (service-worker host)", prep >= 0, `${prep} ms incl. download from the local cache, unpack, check, store`);
+  check(results, "engine: da→en model downloaded and stored on first use (service-worker host)", prep.before === false && prep.after === true,
+    `installed before ${prep.before}, after ${prep.after}; ${prep.ms} ms incl. download from the local cache, unpack, check, store`);
   const tr = await swCall(() => engineHost.call("translate", { from: "da", to: "en", items: [
     { text: "Det regner i Aarhus i dag.", html: false },
     { text: 'Læs <span data-t="0">hele artiklen</span> her.', html: true },
@@ -37,7 +40,9 @@ try {
     const r = await engineHost.call("translate", { from: "da", to: "it", items: [{ text: "Det regner i Aarhus i dag, og vi bliver hjemme.", html: false }] });
     return { text: r.texts[0], ms: Math.round(performance.now() - t) };
   });
-  check(results, "engine: pivot da→en→it", /piov|Aarhus/i.test(pivot.text), `${pivot.text} (${pivot.ms} ms)`);
+  // Italian words only: the Danish source and an English half-way result must not pass (both contain "Aarhus").
+  check(results, "engine: pivot da→en→it", /\b(piove|pioggia|oggi|casa|restiamo|rimaniamo|stiamo)\b/i.test(pivot.text)
+    && !/\b(regner|bliver|hjemme|og)\b/i.test(pivot.text) && !/\b(rain|raining|today|stay|home|we)\b/i.test(pivot.text), `${pivot.text} (${pivot.ms} ms)`);
   const det = await swCall(() => Promise.all([
     "Regeringen vil sænke skatten på arbejde, siger statsministeren.",
     "The government wants to cut taxes on work.",
@@ -73,6 +78,8 @@ try {
     window.__link1 = document.getElementById("link1");
     window.__iframeWin = document.getElementById("frame").contentWindow;
     window.__iframeWin.__marker = 42;
+    window.__count = document.getElementById("count");
+    window.__cards = [...document.querySelectorAll(".card .title, .card .teaser")];
   });
   const before = await domSnapshot(page);
   const origCode = await html(page, "#mixed code");
@@ -93,8 +100,9 @@ try {
     aria: document.querySelector("nav").getAttribute("aria-label"),
     title: document.getElementById("frame").title,
   }));
-  check(results, "page: attributes (placeholder, alt, aria-label, title) translated",
-    !/Søg/.test(attrs.placeholder) && !/Oversvømmet/.test(attrs.alt) && !/Hovedmenu/.test(attrs.aria) && attrs.title !== "Regnkort", JSON.stringify(attrs));
+  check(results, "page: attributes (placeholder, alt, aria-label, title) translated into English",
+    /search/i.test(attrs.placeholder) && /news/i.test(attrs.placeholder) && /flood/i.test(attrs.alt) && /Aarhus/.test(attrs.alt)
+    && /menu/i.test(attrs.aria) && !/Hovedmenu/.test(attrs.aria) && /rain|map/i.test(attrs.title) && attrs.title !== "Regnkort", JSON.stringify(attrs));
   check(results, "page: document title translated", /rain/i.test(await page.title()), await page.title());
   check(results, "page: iframe not reloaded, video not moved",
     await page.evaluate(() => document.getElementById("frame").contentWindow === window.__iframeWin && window.__iframeWin.__marker === 42
@@ -102,8 +110,15 @@ try {
   await page.click("#clickme");
   check(results, "page: page's own click handler still works", (await page.evaluate(() => window.clicks)) === 1);
   check(results, "page: name with translate=no inside a caption kept", /Lars Øster/.test(await text(page, "figcaption")), await text(page, "figcaption"));
+  // Each block-styled span is its own unit: same elements, each holds its own English text, nothing merged across.
+  const cards = await page.evaluate(() => {
+    const now = [...document.querySelectorAll(".card .title, .card .teaser")];
+    return { same: now.length === window.__cards.length && now.every((e, i) => e === window.__cards[i]), texts: now.map((e) => e.textContent.trim()) };
+  });
   check(results, "page: cards (block-styled spans) translated separately",
-    !/Sådan|Fem enkle/.test(await text(page, "#card1")), await html(page, "#card1"));
+    cards.same && cards.texts.length === 4 && cards.texts.every((t) => t.length > 3 && !/Sådan|Fem enkle|Rekordvarm|Kornet/.test(t))
+    && /basement|cellar|water|flood/i.test(cards.texts[0]) && !/farmer|november/i.test(cards.texts[0] + cards.texts[1])
+    && /farmer|november|record/i.test(cards.texts[2]) && !/basement|cellar/i.test(cards.texts[2] + cards.texts[3]), cards.texts.join(" | "));
   const stats = st1.stats;
   check(results, "page: no HTML fallbacks needed", stats.fallbacks === 0, `fallbacks ${stats.fallbacks}, units ${stats.units}, words ${stats.words}, batches ${stats.batches}`);
 
@@ -118,7 +133,10 @@ try {
   await sleep(1200);
   const footer = await text(page, "#footer");
   check(results, "dynamic: text changed by the page is translated again", /updated|editor/i.test(footer) && !/opdateret/.test(footer), footer);
-  check(results, "dynamic: counter span kept and updated", (await text(page, "#count")) === "2", await text(page, "#counter"));
+  const counter = await page.evaluate(() => ({ same: document.getElementById("count") === window.__count && window.__count.parentNode.id === "counter",
+    text: document.getElementById("counter").textContent.replace(/\s+/g, " ").trim() }));
+  check(results, "dynamic: counter span kept (same element) and updated inside English text",
+    counter.same && (await text(page, "#count")) === "2" && /\bnew\b/i.test(counter.text) && !/nyheder|siden/.test(counter.text), counter.text);
 
   /* ---------- restore ---------- */
   await restore(b.sw, tabId);
@@ -155,13 +173,20 @@ try {
   check(results, "selection: bubble shows the translation", bubble && /rain|meteorologist/i.test(bubble) && bl[0] === "da" && bl[1] === "en", `${bl} | ${bubble}`);
   check(results, "selection: page itself untouched", /Vi forventer/.test(await text(page, "#p2")));
 
-  /* ---------- shortcut (same function as the command handler) ---------- */
-  await swCall((t) => toggleTab(t), tab2);
-  await waitState(b.sw, tab2, "translated");
-  check(results, "shortcut: translates with the detected language", /rain/i.test(await text(page, "#headline")));
-  await swCall((t) => toggleTab(t), tab2);
+  /* ---------- shortcut (same function as the command handler), on a fresh tab: nothing chosen before ---------- */
+  const fresh = await b.context.newPage();
+  await fresh.goto(srv.url + "nyhed.html");
+  await fresh.waitForTimeout(300);
+  const tabF = await tabIdOf(b.sw, fresh);
+  const stF = await status(b.sw, tabF);
+  await swCall((t) => toggleTab(t), tabF);
+  const stF1 = await waitState(b.sw, tabF, "translated");
+  check(results, "shortcut: translates a fresh tab with the detected language", stF.state === "idle" && stF1.from === "da" && /rain/i.test(await text(fresh, "#headline")),
+    `before ${stF.state}, from ${stF1.from} → ${stF1.to}`);
+  await swCall((t) => toggleTab(t), tabF);
   await sleep(300);
-  check(results, "shortcut: second press shows the original", /Kraftig regn/.test(await text(page, "#headline")));
+  check(results, "shortcut: second press shows the original", /Kraftig regn/.test(await text(fresh, "#headline")));
+  await fresh.close();
 
   /* ---------- English page, page without lang ---------- */
   const en = await b.context.newPage();
@@ -236,6 +261,23 @@ try {
   await extPage.waitForFunction(() => /words\/s|error|failed/i.test(document.getElementById("speedOut").textContent), null, { timeout: 60000 });
   const speedOut = await extPage.$eval("#speedOut", (e) => e.textContent);
   check(results, "Languages: speed check runs", /words\/s/.test(speedOut), speedOut);
+
+  /* ---------- a model download that fails (HTTP 500): the page says why ---------- */
+  const fail500 = (route) => route.fulfill({ status: 500, body: "" });
+  await b.context.route("https://firefox-settings-attachments.cdn.mozilla.net/**", fail500);
+  const sv = await b.context.newPage();
+  await sv.goto(srv.url + "svensk.html");
+  await sv.waitForTimeout(300);
+  const tabSv = await tabIdOf(b.sw, sv);
+  await translate(b.sw, tabSv, "sv", "en").catch(() => {});
+  let stSv = null;
+  for (let i = 0; i < 100 && !(stSv && stSv.state === "error"); i++) { await sleep(150); stSv = await status(b.sw, tabSv); }
+  const chipSv = await contentEval(sv, "__stTranslatorDebug.chipText()");
+  check(results, "download error (HTTP 500): error state with the reason in words, page untouched",
+    stSv.state === "error" && /Couldn't download the Swedish → English model/.test(stSv.lastError || "") && /Couldn't download/.test(chipSv || "")
+    && !/HTTP 500/.test(chipSv || "") && /cykelbanor/.test(await text(sv, "h1")), `${stSv.state} | ${stSv.lastError} | ${chipSv}`);
+  await b.context.unroute("https://firefox-settings-attachments.cdn.mozilla.net/**", fail500);
+  await sv.close();
 } catch (e) {
   check(results, "no exceptions", false, e.stack.split("\n").slice(0, 3).join(" "));
 } finally {

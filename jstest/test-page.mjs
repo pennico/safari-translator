@@ -1,6 +1,6 @@
-// Wave A checks (page / content script): reorder restore with page changes, live text, pages that put their text
+// Page (content script) checks: reorder restore with page changes, live text, pages that put their text
 // back, editable attributes, drop cap, emptied bold, one failing unit, lang/dir, the hidden note, the bubble.
-// usage: ./run.sh test-a.mjs   (exit code 0 = all passed; results also in out/test-a-results.json)
+// usage: ./run.sh test-page.mjs   (exit code 0 = all passed; results also in out/test-page-results.json)
 // Some engine answers are stubbed in the service worker (reorders, emptied tags, an engine error, an RTL target),
 // so the paths they exercise run every time; everything else is the real engine.
 import { launch, serveFixtures, tabIdOf, translate, restore, waitState, status, domSnapshot, contentEval, check, OUT } from "./lib.mjs";
@@ -41,7 +41,7 @@ try {
 
   /* ---------- translate, check, restore exact ---------- */
   const page = await b.context.newPage();
-  await page.goto(srv.url + "a-page.html");
+  await page.goto(srv.url + "page-cases.html");
   await page.waitForTimeout(300);
   let tab = await tabIdOf(b.sw, page);
   const edBefore = await html(page, "#ed");
@@ -193,7 +193,7 @@ try {
   check(results, "no exceptions", false, e.stack.split("\n").slice(0, 3).join(" "));
 } finally {
   await mkdir(OUT, { recursive: true });
-  await writeFile(`${OUT}/test-a-results.json`, JSON.stringify(results, null, 2));
+  await writeFile(`${OUT}/test-page-results.json`, JSON.stringify(results, null, 2));
   const failed = results.filter((r) => !r.ok).length;
   console.log(`\n${results.length - failed}/${results.length} passed`);
   await b.close();

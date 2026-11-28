@@ -28,6 +28,8 @@ const keepEdges = new Function(`${grab("keepEdges")}\nreturn keepEdges;`)();
 eq("parse: text and tags", parseOut('Read <span data-t="0">the <span data-t="1">full</span> article</span>.'),
   { kids: ["Read ", { id: 0, kids: ["the ", { id: 1, kids: ["full"] }, " article"] }, "."] });
 eq("parse: entities, stray <", parseOut("a &lt; b &amp; c < d &#x2014; &#8364;"), { kids: ["a < b & c < d — €"] });
+eq("parse: named entities from the table", parseOut("&quot;x&quot; &apos;y&#39; a&nbsp;b &gt;"), { kids: ['"x" \'y\' a\u00a0b >'] });
+eq("parse: unknown and inherited names stay as written", parseOut("&constructor; &toString; &bogus;"), { kids: ["&constructor; &toString; &bogus;"] });
 eq("parse: void and opaque", parseOut('x <img data-t="2"> y <br data-t="3"> <kbd data-t="4">F5</kbd>'),
   { kids: ["x ", { id: 2, kids: [] }, " y ", { id: 3, kids: [] }, " ", { id: 4, kids: ["F5"] }] });
 eq("parse: tags without our id are dropped", parseOut("<b>bold</b> text"), { kids: ["bold text"] });

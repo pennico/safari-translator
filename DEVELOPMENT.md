@@ -13,8 +13,9 @@ extension/            the Web Extension (load unpacked in Chromium; Apple's conv
   engine/             engine.js (models, Bergamot, fastText), worker.js, vendor/ (pinned third-party files)
   popup/ options/ ui/ shared/ icons/
 tools/                mac-build.sh, fetch-engine.mjs (re-download + check vendor files), make-icons.mjs, *.svg
-jstest/               headless tests: unit.mjs, test.mjs, speed.mjs, webkit-engine.mjs, shots.mjs
-scripts/              scan-private.sh (CI: no private details in the tree)
+jstest/               headless tests: all.mjs runs unit, test, test-page, test-engine, test-popup, webkit-engine;
+                      speed.mjs, shots.mjs
+scripts/              scan-private.sh, scan-commits.sh (CI: no private details in the tree, commits or tags)
 ```
 
 No build step: the files in `extension/` are what Safari loads. JavaScript without a bundler or framework.
@@ -25,12 +26,16 @@ The extension also loads unpacked in Chromium, so most of it is tested in headle
 
 ```sh
 node tools/fetch-engine.mjs --check   # vendored engine files match their pinned SHA-256
-cd jstest && ./setup.sh               # once: Playwright and Chromium (Linux without root: libraries into .libs)
+cd jstest && ./setup.sh               # once: Playwright, Chromium and WebKit (Linux without root: libraries into .libs)
+./run.sh all.mjs [--no-webkit]        # everything below in one go; exit 0 = all passed
 node unit.mjs                         # engine-output parser and model-list rules, no browser
-./run.sh test.mjs                     # acceptance checks in headless Chromium; exit 0 = all passed
+./run.sh test.mjs                     # acceptance checks in headless Chromium
+./run.sh test-page.mjs                # page: restore, live text, inline markup, errors, note, bubble (some engine answers stubbed)
+./run.sh test-engine.mjs [--no-webkit] # engine + background: memory, scheduling, offline models, messages (Chromium + WebKit)
+./run.sh test-popup.mjs               # popup and Languages page
+./run.sh webkit-engine.mjs            # the engine in WebKit (Safari's engine) next to Chromium (see below)
 ./run.sh speed.mjs [--url https://…]  # speed on the test article or a live page
 ./run.sh shots.mjs                    # screenshots of popup, page, bubble, Languages page → out/
-./run.sh webkit-engine.mjs            # the engine in WebKit (Safari's engine) next to Chromium (see below)
 ```
 
 Things to know:
@@ -42,12 +47,13 @@ Things to know:
   browser's user agent instead. In Safari this doesn't arise.
 - The content script's isolated world is reached through the DevTools protocol (`contentEval` in `lib.mjs`). The
   bubble and the note live in a closed shadow root; `__stTranslatorDebug` exists only in that world.
-- `webkit-engine.mjs` runs the engine in Playwright's WebKit. On a **Mac** it uses Playwright's own WebKit build
-  (`npx playwright install webkit` in `jstest/`, if setup.sh didn't already) and needs nothing else: `node
-  webkit-engine.mjs`. On **Linux** it is the WPE MiniBrowser: without root its many system libraries (gstreamer,
-  gtk4, Mesa EGL, glib-networking …) have to be unpacked into `jstest/.libs` like setup.sh does for Chromium, and
-  `webkit-run.sh` then starts it with software EGL and only the GIO TLS module; it stops with an error naming what
-  is missing.
+- `webkit-engine.mjs` and the WebKit part of `test-engine.mjs` run the engine in Playwright's WebKit
+  (`launchWebKit` in `lib.mjs`). On a **Mac** and on Linux with the libraries installed (root: setup.sh runs
+  `playwright install-deps`; CI: `playwright install --with-deps webkit`) that is Playwright's own launcher. On
+  **Linux without root** setup.sh unpacks the WPE MiniBrowser's ~200 Debian packages (gstreamer, gtk4, Mesa EGL,
+  glib-networking …, about 500 MB) into `jstest/.libs`, and `webkit-run.sh` starts it with software EGL and only the
+  GIO TLS module; it stops with an error naming what is missing. `./setup.sh --no-webkit` skips WebKit; then run the
+  tests with `--no-webkit`.
 - Test pages are in `jstest/fixtures/` (Danish text written for the tests).
 
 ## Bundled engine files (extension/engine/vendor/)
@@ -66,7 +72,8 @@ Things to know:
 
 - `background` lists both `service_worker` (Chromium) and `scripts` with `preferred_environment: ["document",
   "service_worker"]`: Safari 18+ then uses a background page, which can start a Worker for the engine. If Safari
-  refuses the Worker, the background page loads the engine itself (`engineHost.kind` is `"page"`).
+  refuses the Worker, the background page loads the engine itself (the background console says `[engine] worker
+  failed …; running the engine in the background page`).
 - Safari unloads an idle background after 30 seconds, even with a `sendMessage` reply pending. Long calls use a port
   (`engineLong` in shared/common.js) with progress messages, which keeps it alive.
 - `wasm-unsafe-eval` in the extension CSP works from Safari 26, hence the minimum version.
@@ -76,7 +83,7 @@ Things to know:
 ## When something fails in Safari
 
 - **Background console**: Safari › Develop › Web Extension Background Content › Translator for Safari. Lines
-  `[engine] …`; `engineHost.kind`.
+  `[engine] …`.
 - **Page side**: the page's Web Inspector, lines `[translator] …`; the popup shows the timings.
 - **Models**: the Languages page (sizes, "incomplete", delete and re-download); IndexedDB `translator` in the
   background's inspector (stores `fileInfo`, `fileData`, `kv`).
@@ -86,6 +93,8 @@ Things to know:
 ## Releasing
 
 1. Bump `version` in `extension/manifest.json`; add a CHANGELOG entry.
-2. `node tools/fetch-engine.mjs --check`, `node jstest/unit.mjs`, `jstest/run.sh test.mjs` green; look at the shots.
-3. `scripts/scan-private.sh` (CI runs it too).
+2. `node tools/fetch-engine.mjs --check` and `jstest/run.sh all.mjs` green (`speed.mjs` if the engine or the page
+   code changed: README's speed table); look at the shots.
+3. `scripts/scan-private.sh` on the tree and `scripts/scan-commits.sh` on the commits to push (CI runs both, and on a
+   pushed `v*` tag scans the tag's message too).
 4. Tag `vX.Y.Z`; the release notes are the CHANGELOG entry.

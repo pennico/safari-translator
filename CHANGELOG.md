@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.3.0 — 2026-11-28
+A review of 0.2.0 found bugs in memory use, restoring pages and messages, and gaps in the tests; this release fixes them.
+
+Engine and background
+- Memory: at most one language pair and its pivot through English (about 150 MB, up to about 300 MB) are loaded at a
+  time; switching to other languages starts a fresh engine (0.2–0.5 s) and an idle engine is freed after 5 minutes.
+  Before, every model stayed loaded and after a few language changes the engine could fail with "memory access out of
+  bounds".
+- One engine job at a time; first-screen and selection work goes first, and tabs take turns.
+- Models: the installed version is used until you update it on the Languages page, also when Mozilla lists a newer one
+  or the network is down. The model list is answered from the saved copy at once and refreshed in the background
+  (8 s timeout, one hour back-off after a failure).
+- "Always translate" downloads by itself only the language pair it was ticked for; any other language shows a
+  "Translate from …? Downloads N MB from Mozilla" note with a Download button.
+- Messages are checked by sender: a page's content script can act on its own tab only and cannot delete or download
+  models. Odd language codes in a page (`<html lang="constructor">`) no longer break anything.
+- Error messages say what went wrong in plain words ("Couldn't download the Danish → English model …").
+- Text with control characters (NUL and others) no longer stops the engine; a failing sentence is left as it is and
+  the rest of the page is translated.
+- Frames without their own address (about:blank, srcdoc) are translated with the page.
+
+Page
+- Show original keeps what the page changed meanwhile: added nodes stay, moved nodes are not pulled back.
+- Live text (counters, updates) is translated every time; a page that keeps putting its own text back is left alone
+  after 5 rounds instead of looping.
+- No attribute translation inside editable areas and code; attributes the page changes later are translated.
+- Emptied bold/italic/span get their words back; a word starting with a drop cap stays whole.
+- `<html lang>` is the target language while translated (`dir="auto"` on translated blocks for right-to-left targets),
+  restored by Show original.
+- When the background goes away, the translated text is kept and the note says so; Translate starts over.
+- The status note and the selection bubble work with the keyboard and screen readers; the bubble copies through the
+  clipboard API only.
+
+Popup and Languages page
+- The button reads "Stop" while translating; the download bar no longer flickers; errors show their reason.
+- Download failures show in their row on the Languages page; keyboard focus stays on the pair; buttons and bars are
+  named for screen readers; better contrast; the shortcut hint shows the key actually assigned.
+
+Licences, tests, CI
+- `LICENSE-bergamot-third-party.txt` lists the licences of the code compiled into the engine (Marian, SentencePiece,
+  Abseil, protobuf-lite, intgemm, CLI11 and others); `LICENSE-lid176.txt` credits the language-detection model
+  (CC BY-SA 3.0). Both are pinned in `tools/fetch-engine.mjs`.
+- Tests: `jstest/all.mjs` runs the whole suite; new page, engine/background and popup checks; the WebKit checks run on
+  macOS with Playwright's WebKit and on Linux without root (`setup.sh` installs WebKit too); checks that could not fail
+  now assert real output.
+- CI: the private-pattern list is a secret; the scan fails on a broken pattern, has generic built-in patterns, never
+  prints a match, and also scans commit authors, messages and tags; actions pinned by SHA on Node 24; model cache;
+  shellcheck; WebKit checks.
+
 ## 0.2.0 — 2026-11-17
 First public release.
 - Renamed to **Translator for Safari** (app and extension). The bundle id stays `dk.pennico.safari-translator`, so an
