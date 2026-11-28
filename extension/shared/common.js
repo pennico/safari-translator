@@ -4,9 +4,16 @@
 // Safari and Firefox have `browser` (promises); Chromium has `chrome` (promises in MV3 for the calls used here).
 var api = (globalThis.browser && globalThis.browser.runtime) ? globalThis.browser : globalThis.chrome;
 
+// The engine's message methods and the scripts that make up the engine, in load order (paths from the extension
+// root). Used by the background (both hosts) and engine/worker.js.
+var ENGINE_METHODS = ["languages", "route", "detect", "prepare", "translate", "remove", "download"];
+var ENGINE_SCRIPTS = ["engine/vendor/fzstd.js", "engine/vendor/bergamot-translator.js", "engine/vendor/fasttext_wasm.js",
+  "engine/vendor/fasttext.js", "engine/engine.js"];
+
 var DEFAULT_SETTINGS = {
   target: "en", // translate into
-  always: {}, // hostname -> { from: "da" | "auto" }: translate automatically on that site
+  always: {}, // hostname -> { from: "da" | "auto", pair: { from, to } }: translate automatically on that site;
+  //            pair = what was shown when the box was ticked, the only pair an automatic run may download
   chip: true, // show the small "Translated from …" note after translating a page
 };
 
@@ -23,16 +30,27 @@ var langNames = (() => {
   let dn = null;
   try { dn = new Intl.DisplayNames(["en"], { type: "language" }); } catch { /* old engines */ }
   const extra = { "zh-Hans": "Chinese (Simplified)", "zh-Hant": "Chinese (Traditional)", nb: "Norwegian Bokmål", nn: "Norwegian Nynorsk" };
-  return (code) => extra[code] || (dn && code ? dn.of(code) : code) || code;
+  // Total: any input (a page's lang attribute, "constructor", a number) gives a string and never throws.
+  return (code) => {
+    const c = code == null ? "" : String(code);
+    if (Object.hasOwn(extra, c)) return extra[c];
+    let name = null;
+    try { if (dn && c) name = dn.of(c); } catch { /* not a well-formed tag */ }
+    return typeof name === "string" && name ? name : c;
+  };
 })();
 
-/** "da-DK" -> "da", "no"/"nb-NO" -> "nb", "zh-TW" -> "zh-Hant", "zh-CN" -> "zh-Hans", "" -> null */
+/** "da-DK" -> "da", "no"/"nb-NO" -> "nb", "zh-TW" -> "zh-Hant", "zh-CN" -> "zh-Hans"; "", "{{ lang }}", "1" -> null */
 function normLang(tag) {
-  if (!tag) return null;
-  const t = String(tag).trim().replace("_", "-").toLowerCase();
+  if (tag == null) return null;
+  let t = String(tag).trim().replace(/_/g, "-");
+  if (!t || t.length > 64) return null;
+  try { t = Intl.getCanonicalLocales(t)[0]; } catch { return null; } // not a well-formed BCP 47 tag
   if (!t) return null;
-  if (t.startsWith("zh")) return /hant|tw|hk|mo/.test(t) ? "zh-Hant" : "zh-Hans";
+  t = t.toLowerCase();
   const base = t.split("-")[0];
+  if (!/^[a-z]{2,3}$/.test(base)) return null;
+  if (base === "zh") return /-(hant|tw|hk|mo)\b/.test(t) ? "zh-Hant" : "zh-Hans";
   if (base === "no") return "nb";
   if (base === "iw") return "he";
   if (base === "in") return "id";

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="da">
+<head><meta charset="utf-8"><title>Rammer</title></head>
+<body>
+<!-- Original text written for this test. -->
+<p id="top">Det regner i Aarhus i dag, og vi bliver hjemme hele eftermiddagen.</p>
+<iframe id="src" srcdoc="<html lang=da><body><p id=s>Bussen kommer kun én gang i timen, og hvis man misser den, kommer man for sent.</p></body></html>"></iframe>
+<iframe id="blank"></iframe>
+<script>
+  const d = document.getElementById("blank").contentDocument;
+  d.body.innerHTML = "<p id=b>Regionen vil bruge flere penge på nye elbusser og bedre forbindelser mellem landsbyerne.</p>";
+</script>
+</body>
+</html>

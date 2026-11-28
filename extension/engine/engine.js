@@ -3,8 +3,14 @@
  * against their SHA-256, unpacked (zstd) and kept in this extension's IndexedDB. Page text never leaves this code.
  *
  * Runs in a dedicated Worker (Safari background page, engine/worker.js) or inside the extension service worker
- * (Chromium), loaded with importScripts after vendor/bergamot-translator.js, vendor/fasttext_wasm.js,
- * vendor/fasttext.js and vendor/fzstd.js. Classic script: defines the global TranslatorEngine.
+ * (Chromium), loaded after shared/common.js and the vendor scripts (ENGINE_SCRIPTS in common.js). Classic script:
+ * defines the global TranslatorEngine.
+ *
+ * Memory: Bergamot frees a model (TranslationModel.delete) unreliably inside a live instance (the next calls can trap
+ * with "memory access out of bounds"), so models are never deleted one by one. At most MAX_LOADED_MODELS are kept;
+ * when a translation needs another one, or after IDLE_RELEASE_MS without work, the whole WASM instance is dropped and
+ * a new one is made (a few hundred ms), and the models are loaded again from IndexedDB.
+ * All Bergamot work runs one job at a time through a small scheduler (high priority first, tabs round-robin).
  */
 "use strict";
 
@@ -12,8 +18,13 @@ const ENGINE_CONST = {
   RECORDS_URL: "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2/records",
   CDN: "https://firefox-settings-attachments.cdn.mozilla.net/",
   MODEL_MAJOR: 3, // Firefox's LANGUAGE_MODEL_MAJOR_VERSION_MIN/MAX for bergamot-translator 4.x
-  RECORDS_MAX_AGE_MS: 24 * 3600 * 1000,
-  MAX_LOADED_MODELS: 3, // a pair plus a pivot pair, and one spare; each tiny model is ~22 MB of WASM heap
+  RECORDS_MAX_AGE_MS: 24 * 3600 * 1000, // older: answer from the saved list and refresh it in the background
+  RECORDS_TIMEOUT_MS: 8000,
+  RECORDS_RETRY_MS: 3600 * 1000, // after a failed refresh, wait this long before the next background try
+  // A pair plus its pivot pair. Measured (gate 2026-11-25): ~156 MB of WASM heap per active tiny model, most of it
+  // Marian's workspace (128 MB, "workspace" below) plus the ~20 MB model; ~330 MB for a pivot route.
+  MAX_LOADED_MODELS: 2,
+  IDLE_RELEASE_MS: 5 * 60 * 1000, // drop the WASM instance (and its memory) after this long without translating
   ALIGN: { model: 256, lex: 64, vocab: 64, srcvocab: 64, trgvocab: 64 },
   PIVOT: "en",
   DB: "translator",
@@ -34,6 +45,31 @@ function compareVersions(a, b) {
 function recordAllowed(r) {
   const f = (r.filter_expression || "").trim();
   return f === "" || f === "env.appinfo.OS != 'Android'";
+}
+
+/** "da-en" -> ["da","en"]; codes can hold a hyphen ("zh-Hans-en", "en-zh-Hant"). */
+function splitPair(key) {
+  const p = String(key).split("-");
+  if (p.length === 2) return p;
+  if (p.length === 3) return /^[A-Z][a-z]{3}$/.test(p[1]) ? [`${p[0]}-${p[1]}`, p[2]] : [p[0], `${p[1]}-${p[2]}`];
+  if (p.length === 4) return [`${p[0]}-${p[1]}`, `${p[2]}-${p[3]}`];
+  return [key, ""];
+}
+
+/** A file set that Bergamot can load: a model and either one vocab or a source and a target vocab. */
+function loadableSet(files) {
+  const types = new Set(files.map((f) => f.fileType));
+  return types.has("model") && (types.has("vocab") || (types.has("srcvocab") && types.has("trgvocab")));
+}
+
+const nameOf = (code) => (typeof langNames === "function" ? langNames(code) : code);
+const sizeOf = (bytes) => (typeof fmtMB === "function" ? fmtMB(bytes) : `${Math.round(bytes / 1e6)} MB`);
+
+/** An Error whose message is meant for the user; the technical cause is logged separately. */
+function userError(text, cause) {
+  const e = new Error(text);
+  if (cause) e.cause = cause;
+  return e;
 }
 
 /* ---------- IndexedDB ---------- */
@@ -70,42 +106,76 @@ class TranslatorEngine {
     this.bergamot = null;
     this.bergamotPromise = null;
     this.service = null;
-    this.models = new Map(); // "da-en" -> TranslationModel (insertion order = LRU order)
-    this.modelPromises = new Map();
+    this.wasmBytes = null; // bergamot-translator.wasm, kept for new instances
+    this.models = new Map(); // "da-en@3.0" -> TranslationModel, in the current instance
     this.downloads = new Map(); // "da-en" -> Promise
+    this.installedPromise = null; // cached installedFiles()
+    this.pairsCache = null; // { list, pairs }
     this.records = null; // { fetchedAt, list }
+    this.recordsPromise = null; // the one refresh in flight
+    this.recordsRetryAt = 0;
+    this.recordsError = null;
     this.detector = null;
     this.detectorPromise = null;
+    this.instances = 0; // WASM instances made so far (tests, logs)
+    this.jobs = []; // waiting Bergamot jobs
+    this.running = false;
+    this.served = new Map(); // tab -> tick of its last job (round-robin)
+    this.tick = 0;
+    this.seq = 0;
+    this.idleTimer = 0;
   }
 
   db() { return (this.dbPromise ||= idbOpen()); }
 
   /* ---------- model records ---------- */
+  /**
+   * The model list. Stale-while-revalidate: a saved list is answered at once, even when older than a day; the refresh
+   * then runs in the background (one at a time, with a timeout, and not again for an hour after a failure), so a bad
+   * network never holds up a translation with installed models. Only `refresh` (Languages page) waits for it.
+   */
   async loadRecords({ refresh = false } = {}) {
     const db = await this.db();
     if (!this.records) this.records = await idbReq(db.transaction("kv").objectStore("kv").get("records")) || null;
-    const stale = !this.records || Date.now() - this.records.fetchedAt > ENGINE_CONST.RECORDS_MAX_AGE_MS;
-    if (refresh || stale) {
+    if (!this.records) { await this.#refreshRecords(); return this.records.list; }
+    if (refresh) {
+      try { await this.#refreshRecords(); } catch (e) { this.log("model list refresh failed, using the saved list:", e.cause ? e.cause.message : e.message); }
+    } else if (Date.now() - this.records.fetchedAt > ENGINE_CONST.RECORDS_MAX_AGE_MS && Date.now() >= this.recordsRetryAt) {
+      this.#refreshRecords().catch((e) => this.log("model list refresh failed, using the saved list:", e.cause ? e.cause.message : e.message));
+    }
+    return this.records.list;
+  }
+
+  #refreshRecords() {
+    return (this.recordsPromise ||= (async () => {
       try {
-        const res = await fetch(ENGINE_CONST.RECORDS_URL, { cache: "no-cache" });
+        const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(ENGINE_CONST.RECORDS_TIMEOUT_MS) : undefined;
+        const res = await fetch(ENGINE_CONST.RECORDS_URL, { cache: "no-cache", signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const list = (await res.json()).data;
         if (!Array.isArray(list) || !list.length) throw new Error("empty model list");
         this.records = { fetchedAt: Date.now(), list };
+        this.recordsRetryAt = 0;
+        this.recordsError = null;
+        const db = await this.db();
         const tx = db.transaction("kv", "readwrite");
         tx.objectStore("kv").put(this.records, "records");
         await idbDone(tx);
       } catch (e) {
-        if (!this.records) throw new Error(`Can't get the list of language models from Mozilla (${e.message}).`);
-        this.log("model list refresh failed, using the saved list", e.message);
+        this.recordsRetryAt = Date.now() + ENGINE_CONST.RECORDS_RETRY_MS;
+        this.recordsError = e;
+        if (typeof console !== "undefined") console.warn("[engine] model list:", e && e.message);
+        throw userError("Can't reach Mozilla to get the list of language models. Check the connection and try again.", e);
+      } finally {
+        this.recordsPromise = null;
       }
-    }
-    return this.records.list;
+    })());
   }
 
   /** Best record set per language pair: newest allowed version with major MODEL_MAJOR. */
   async pairs() {
     const list = await this.loadRecords();
+    if (this.pairsCache && this.pairsCache.list === list) return this.pairsCache.pairs;
     const groups = new Map(); // "da-en@3.0" -> records
     for (const r of list) {
       if (!recordAllowed(r) || parseInt(r.version, 10) !== ENGINE_CONST.MODEL_MAJOR) continue;
@@ -121,8 +191,7 @@ class TranslatorEngine {
       const versions = [...byVersion.keys()].sort(compareVersions).reverse();
       for (const v of versions) {
         const files = byVersion.get(v);
-        const types = new Set(files.map((f) => f.fileType));
-        if (!types.has("model") || !(types.has("vocab") || (types.has("srcvocab") && types.has("trgvocab")))) continue;
+        if (!loadableSet(files)) continue;
         const [from, to] = [files[0].sourceLanguage, files[0].targetLanguage];
         pairs.set(key, {
           from, to, version: v, architecture: files[0].architecture, files,
@@ -132,18 +201,67 @@ class TranslatorEngine {
         break;
       }
     }
+    this.pairsCache = { list, pairs };
     return pairs;
   }
 
-  async route(from, to) {
-    const pairs = await this.pairs();
-    if (from === to) return [];
-    if (pairs.has(`${from}-${to}`)) return [pairs.get(`${from}-${to}`)];
-    const P = ENGINE_CONST.PIVOT;
-    if (from !== P && to !== P && pairs.has(`${from}-${P}`) && pairs.has(`${P}-${to}`)) {
-      return [pairs.get(`${from}-${P}`), pairs.get(`${P}-${to}`)];
+  /**
+   * Installed pairs: per pair the newest version whose files are all on disk (checked by id and hash). It is used
+   * even when Mozilla lists a newer one (updates come only from the Languages page) or no longer lists the pair.
+   * `listed`: pairs() when available, to know a listed version's full file set.
+   */
+  async installedPairs(listed) {
+    const installed = await this.installedFiles();
+    const byPair = new Map(); // "da-en" -> Map(version -> [fileInfo])
+    for (const i of installed.values()) {
+      const g = byPair.get(i.pair) || new Map();
+      const v = g.get(i.version) || [];
+      v.push(i);
+      g.set(i.version, v);
+      byPair.set(i.pair, g);
     }
-    return null;
+    const out = new Map();
+    for (const [key, byVersion] of byPair) {
+      const l = listed && listed.get(key);
+      for (const v of [...byVersion.keys()].sort(compareVersions).reverse()) {
+        const files = byVersion.get(v);
+        // A listed version must be complete (a download of it may have stopped half-way); otherwise a loadable set.
+        const complete = l && l.version === v
+          ? l.files.every((f) => files.some((i) => i.id === f.id && i.hash === (f.decompressedHash || f.attachment.hash)))
+          : loadableSet(files);
+        if (!complete) continue;
+        const [from, to] = files[0].from ? [files[0].from, files[0].to] : splitPair(key);
+        out.set(key, { from, to, version: v, files, installed: true, size: files.reduce((s, f) => s + f.size, 0) });
+        break;
+      }
+    }
+    return out;
+  }
+
+  /** Pairs for from → to: [], [pair] or [pair, pair] (via the pivot), each the installed version if any, or null. */
+  async #resolve(from, to) {
+    if (from === to) return [];
+    let listed, listErr = null;
+    try { listed = await this.pairs(); } catch (e) { listed = new Map(); listErr = e; }
+    const inst = await this.installedPairs(listed);
+    const get = (f, t) => inst.get(`${f}-${t}`) || listed.get(`${f}-${t}`) || null;
+    const P = ENGINE_CONST.PIVOT;
+    let route = null;
+    if (get(from, to)) route = [get(from, to)];
+    else if (from !== P && to !== P && get(from, P) && get(P, to)) route = [get(from, P), get(P, to)];
+    if (!route && listErr) throw listErr;
+    return route;
+  }
+
+  /** For the popup and the background: how from → to would be translated and what it still needs to download. */
+  async route({ from, to }) {
+    const r = await this.#resolve(from, to);
+    if (!r) return { route: null };
+    return {
+      route: r.map((p) => ({ from: p.from, to: p.to, version: p.version, installed: !!p.installed, downloadSize: p.installed ? 0 : p.downloadSize })),
+      via: r.length > 1 ? ENGINE_CONST.PIVOT : null,
+      need: r.reduce((s, p) => s + (p.installed ? 0 : p.downloadSize), 0),
+    };
   }
 
   /** Everything the UI needs: languages, pairs, what's installed. */
@@ -151,35 +269,40 @@ class TranslatorEngine {
     if (refresh) await this.loadRecords({ refresh: true });
     const pairs = await this.pairs();
     const installed = await this.installedFiles();
+    const inst = await this.installedPairs(pairs);
+    const sizeOn = (key) => [...installed.values()].filter((i) => i.pair === key).reduce((s, i) => s + i.size, 0);
     const out = [];
-    for (const p of pairs.values()) {
-      const have = p.files.filter((f) => installed.has(f.id)).length;
-      const stale = [...installed.values()].filter((i) => i.pair === `${p.from}-${p.to}` && !p.files.some((f) => f.id === i.id));
+    for (const [key, p] of pairs) {
+      const have = inst.get(key);
+      const any = [...installed.values()].some((i) => i.pair === key);
       out.push({
         from: p.from, to: p.to, version: p.version, architecture: p.architecture,
         downloadSize: p.downloadSize, size: p.size,
-        installed: have === p.files.length, partial: have > 0 && have < p.files.length,
-        installedSize: [...installed.values()].filter((i) => i.pair === `${p.from}-${p.to}`).reduce((s, i) => s + i.size, 0),
-        outdated: stale.length > 0,
+        installed: !!have, installedVersion: have ? have.version : null, partial: !have && any,
+        installedSize: sizeOn(key),
+        outdated: !!have && compareVersions(have.version, p.version) < 0,
       });
     }
-    // Files on disk whose pair is no longer offered by Mozilla still count as installed (and can be deleted).
-    const listed = new Set(out.map((p) => `${p.from}-${p.to}`));
-    for (const i of installed.values()) {
-      if (listed.has(i.pair)) continue;
-      listed.add(i.pair);
-      const [from, to] = i.pair.split("-");
-      out.push({ from, to, version: i.version, installed: false, partial: true, size: 0, downloadSize: 0,
-        installedSize: [...installed.values()].filter((x) => x.pair === i.pair).reduce((s, x) => s + x.size, 0), orphan: true });
+    // Pairs no longer offered by Mozilla: usable when complete, and can be deleted.
+    for (const key of new Set([...installed.values()].map((i) => i.pair))) {
+      if (pairs.has(key)) continue;
+      const have = inst.get(key);
+      const [from, to] = have ? [have.from, have.to] : splitPair(key);
+      const any = [...installed.values()].find((i) => i.pair === key);
+      out.push({ from, to, version: have ? have.version : any.version, installedVersion: have ? have.version : null,
+        installed: !!have, partial: !have, size: 0, downloadSize: 0, installedSize: sizeOn(key), orphan: true });
     }
     const fetchedAt = this.records ? this.records.fetchedAt : 0;
     return { pairs: out, fetchedAt, pivot: ENGINE_CONST.PIVOT };
   }
 
-  async installedFiles() {
-    const db = await this.db();
-    const all = await idbReq(db.transaction("fileInfo").objectStore("fileInfo").getAll());
-    return new Map(all.map((i) => [i.id, i]));
+  /** fileInfo of every stored file, by id (cached; dropped whenever files are written or deleted). */
+  installedFiles() {
+    return (this.installedPromise ||= (async () => {
+      const db = await this.db();
+      const all = await idbReq(db.transaction("fileInfo").objectStore("fileInfo").getAll());
+      return new Map(all.map((i) => [i.id, i]));
+    })().catch((e) => { this.installedPromise = null; throw e; }));
   }
 
   /* ---------- downloads ---------- */
@@ -193,44 +316,54 @@ class TranslatorEngine {
 
   async #download(pair, onProgress) {
     const installed = await this.installedFiles();
-    const missing = pair.files.filter((f) => !installed.has(f.id));
+    const hashOf = (f) => f.decompressedHash || f.attachment.hash;
+    const missing = pair.files.filter((f) => !(installed.has(f.id) && installed.get(f.id).hash === hashOf(f)));
     if (!missing.length) return false;
     const total = missing.reduce((s, f) => s + f.attachment.size, 0);
+    const what = `the ${nameOf(pair.from)} → ${nameOf(pair.to)} model (${sizeOf(total)})`;
     let done = 0;
     const report = (loaded) => onProgress && onProgress({ from: pair.from, to: pair.to, loaded: done + loaded, total });
     report(0);
     for (const f of missing) {
-      const res = await fetch(ENGINE_CONST.CDN + f.attachment.location);
-      if (!res.ok) throw new Error(`Download of ${f.name} failed: HTTP ${res.status}`);
-      const chunks = [];
-      let loaded = 0, lastReport = 0;
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done: end, value } = await reader.read();
-        if (end) break;
-        chunks.push(value);
-        loaded += value.length;
-        if (loaded - lastReport > 256 * 1024) { lastReport = loaded; report(loaded); }
+      let packed;
+      try {
+        const res = await fetch(ENGINE_CONST.CDN + f.attachment.location);
+        if (!res.ok) throw new Error(`${f.name}: HTTP ${res.status}`);
+        const chunks = [];
+        let loaded = 0, lastReport = 0;
+        const reader = res.body.getReader();
+        for (;;) {
+          const { done: end, value } = await reader.read();
+          if (end) break;
+          chunks.push(value);
+          loaded += value.length;
+          if (loaded - lastReport > 256 * 1024) { lastReport = loaded; report(loaded); }
+        }
+        packed = new Uint8Array(loaded);
+        let off = 0;
+        for (const c of chunks) { packed.set(c, off); off += c.length; }
+      } catch (e) {
+        if (typeof console !== "undefined") console.warn("[engine] download:", f.name, e && e.message);
+        throw userError(`Couldn't download ${what} from Mozilla. Check the connection and try again.`, e);
       }
-      const packed = new Uint8Array(loaded);
-      let off = 0;
-      for (const c of chunks) { packed.set(c, off); off += c.length; }
-      if ((await sha256Hex(packed)) !== f.attachment.hash) throw new Error(`${f.name}: checksum mismatch, not saved`);
+      const bad = () => userError(`The download of ${what} was damaged (checksum mismatch), so it wasn't saved. Try again later.`);
+      if ((await sha256Hex(packed)) !== f.attachment.hash) throw bad();
       const data = f.attachment.mimetype === "application/zstd" || f.attachment.filename.endsWith(".zst")
         ? fzstd.decompress(packed) : packed;
-      if (f.decompressedHash && (await sha256Hex(data)) !== f.decompressedHash) throw new Error(`${f.name}: checksum mismatch after unpacking`);
+      if (f.decompressedHash && (await sha256Hex(data)) !== f.decompressedHash) throw bad();
       const db = await this.db();
       const tx = db.transaction(["fileInfo", "fileData"], "readwrite");
       tx.objectStore("fileData").put(data.buffer.byteLength === data.length ? data.buffer : data.slice().buffer, f.id);
       tx.objectStore("fileInfo").put({
-        id: f.id, name: f.name, pair: `${pair.from}-${pair.to}`, fileType: f.fileType, version: f.version,
-        size: data.length, hash: f.decompressedHash || f.attachment.hash, storedAt: Date.now(),
+        id: f.id, name: f.name, pair: `${pair.from}-${pair.to}`, from: pair.from, to: pair.to, fileType: f.fileType,
+        version: f.version, size: data.length, hash: hashOf(f), storedAt: Date.now(),
       });
       await idbDone(tx);
+      this.installedPromise = null;
       done += f.attachment.size;
       report(0);
     }
-    // Older versions of the same pair are replaced.
+    // Older versions of the same pair are replaced (only now that the new one is complete).
     await this.#deleteFiles((i) => i.pair === `${pair.from}-${pair.to}` && !pair.files.some((f) => f.id === i.id));
     return true;
   }
@@ -242,146 +375,224 @@ class TranslatorEngine {
     const db = await this.db();
     const tx = db.transaction(["fileInfo", "fileData"], "readwrite");
     for (const id of ids) { tx.objectStore("fileInfo").delete(id); tx.objectStore("fileData").delete(id); }
-    await idbDone(tx);
+    try { await idbDone(tx); } finally { this.installedPromise = null; }
     return ids.length;
   }
 
-  async remove({ from, to }) {
+  async remove({ from, to }, onProgress, meta) {
     const key = `${from}-${to}`;
-    const m = this.models.get(key);
-    if (m) { m.delete(); this.models.delete(key); }
+    // A loaded model of this pair goes with the whole instance (never delete() a single model, see the top).
+    await this.#exclusive({ ...meta, priority: "high" }, () => {
+      if ([...this.models.keys()].some((k) => k.startsWith(`${key}@`))) this.#recycle("model removed");
+    });
     return { removed: await this.#deleteFiles((i) => i.pair === key) };
   }
 
+  /** Languages page: download (or update to) the version Mozilla lists now. */
   async download({ from, to }, onProgress) {
     const pairs = await this.pairs();
     const pair = pairs.get(`${from}-${to}`);
-    if (!pair) throw new Error(`No model for ${from} → ${to}`);
+    if (!pair) throw userError(`Mozilla offers no model for ${nameOf(from)} → ${nameOf(to)}.`);
     await this.ensureDownloaded(pair, onProgress);
     return { ok: true };
   }
 
+  /* ---------- scheduler: one Bergamot job at a time ---------- */
+  /**
+   * Runs fn when no other Bergamot job runs. Order: priority "high" (first screen, bubble, model loading) before
+   * "normal"; within a class the tab served longest ago first (round-robin), then arrival order. Awaits inside fn
+   * do not let another job in, so a model in use can never be dropped under a running job.
+   */
+  #exclusive(meta, fn) {
+    return new Promise((resolve, reject) => {
+      this.jobs.push({ fn, resolve, reject, prio: meta && meta.priority === "high" ? 0 : 1, tab: meta && meta.tab != null ? meta.tab : "", seq: ++this.seq });
+      this.#next();
+    });
+  }
+
+  #next() {
+    if (this.running || !this.jobs.length) return;
+    clearTimeout(this.idleTimer);
+    const served = (t) => this.served.get(t) || 0;
+    let best = 0;
+    for (let i = 1; i < this.jobs.length; i++) {
+      const a = this.jobs[i], b = this.jobs[best];
+      if (a.prio !== b.prio ? a.prio < b.prio : served(a.tab) !== served(b.tab) ? served(a.tab) < served(b.tab) : a.seq < b.seq) best = i;
+    }
+    const job = this.jobs.splice(best, 1)[0];
+    this.running = true;
+    this.served.set(job.tab, ++this.tick);
+    Promise.resolve().then(job.fn).then(job.resolve, job.reject).finally(() => {
+      this.running = false;
+      // Pick the next job one task later: requests that arrived while this (synchronous) job ran are still waiting
+      // as message events, and must be in the queue before the choice is made.
+      setTimeout(() => {
+        if (this.running) return;
+        if (this.jobs.length) { this.#next(); return; }
+        this.served.clear();
+        clearTimeout(this.idleTimer);
+        this.idleTimer = setTimeout(() => { if (!this.running && !this.jobs.length && this.bergamot) this.#recycle("idle"); }, ENGINE_CONST.IDLE_RELEASE_MS);
+      }, 0);
+    });
+  }
+
   /* ---------- Bergamot ---------- */
-  async initBergamot() {
-    if (this.bergamot) return this.bergamot;
-    return (this.bergamotPromise ||= (async () => {
+  initBergamot() {
+    if (this.bergamot) return Promise.resolve(this.bergamot);
+    if (this.bergamotPromise) return this.bergamotPromise;
+    const fail = (e) => userError("The translation engine couldn't start. Try again, or restart Safari.", e);
+    const p = this.bergamotPromise = (async () => {
       const t0 = performance.now();
-      const wasm = await (await fetch(this.vendorUrl + "bergamot-translator.wasm")).arrayBuffer();
+      // New instances (after a recycle) start from the same bytes; V8 and JSC reuse their compiled code. (Handing
+      // Emscripten a WebAssembly.compile'd module instead made translation up to 10x slower in Chromium.)
+      if (!this.wasmBytes) this.wasmBytes = await (await fetch(this.vendorUrl + "bergamot-translator.wasm")).arrayBuffer();
       const bergamot = await new Promise((resolve, reject) => {
         const mod = loadBergamot({
           INITIAL_MEMORY: 41_943_040, // Firefox's value: start at 40 MiB and let it grow
           print: (m) => this.log("bergamot:", m),
           printErr: (m) => this.log("bergamot err:", m),
-          onAbort: () => reject(new Error("The translation engine (WASM) failed to load.")),
+          onAbort: (why) => reject(fail(new Error(String(why)))),
           onRuntimeInitialized: async () => { await Promise.resolve(); resolve(mod); },
-          wasmBinary: wasm,
+          wasmBinary: this.wasmBytes,
         });
       });
-      this.service = new bergamot.BlockingService({ cacheSize: 0 });
-      this.bergamot = bergamot;
-      this.log(`engine ready in ${Math.round(performance.now() - t0)} ms`);
+      const service = new bergamot.BlockingService({ cacheSize: 0 });
+      if (this.bergamotPromise === p) {
+        this.service = service;
+        this.bergamot = bergamot;
+        this.instances++;
+        this.log(`engine ready in ${Math.round(performance.now() - t0)} ms (instance ${this.instances})`);
+      }
       return bergamot;
-    })().catch((e) => { this.bergamotPromise = null; throw e; }));
-  }
-
-  async loadModel(pair) {
-    const key = `${pair.from}-${pair.to}`;
-    if (this.models.has(key)) {
-      const m = this.models.get(key);
-      this.models.delete(key); this.models.set(key, m); // LRU touch
-      return m;
-    }
-    if (this.modelPromises.has(key)) return this.modelPromises.get(key);
-    const p = (async () => {
-      const B = await this.initBergamot();
-      const t0 = performance.now();
-      const db = await this.db();
-      const tx = db.transaction("fileData");
-      const store = tx.objectStore("fileData");
-      const buffers = {};
-      await Promise.all(pair.files.map(async (f) => {
-        const buf = await idbReq(store.get(f.id));
-        if (!buf) throw new Error(`Model file ${f.name} is missing; download it again.`);
-        buffers[f.fileType] = { buf, name: f.name };
-      }));
-      const mem = {};
-      for (const [type, { buf }] of Object.entries(buffers)) {
-        const a = new B.AlignedMemory(buf.byteLength, ENGINE_CONST.ALIGN[type]);
-        a.getByteArrayView().set(new Uint8Array(buf));
-        mem[type] = a;
-      }
-      const vocabs = new B.AlignedMemoryList();
-      if (mem.vocab) vocabs.push_back(mem.vocab);
-      else { vocabs.push_back(mem.srcvocab); vocabs.push_back(mem.trgvocab); }
-      // Same settings as Firefox's translations-engine.worker.js.
-      const cfg = {
-        "beam-size": "1", normalize: "1.0", "word-penalty": "0", "max-length-break": "128",
-        "mini-batch-words": "1024", workspace: "128", "max-length-factor": "2.0", "skip-cost": "true",
-        "cpu-threads": "0", quiet: "true", "quiet-translation": "true",
-        "gemm-precision": buffers.model.name.endsWith("intgemm8.bin") ? "int8shiftAll" : "int8shiftAlphaAll",
-        alignment: "soft",
-      };
-      const indent = "            ";
-      const config = "\n" + Object.entries(cfg).map(([k, v]) => `${indent}${k}: ${v}\n`).join("") + indent;
-      const model = new B.TranslationModel(pair.from, pair.to, config, mem.model, mem.lex || null, vocabs, null);
-      this.models.set(key, model);
-      while (this.models.size > ENGINE_CONST.MAX_LOADED_MODELS) {
-        const [oldKey, old] = this.models.entries().next().value;
-        old.delete(); this.models.delete(oldKey);
-      }
-      this.log(`model ${key} loaded in ${Math.round(performance.now() - t0)} ms`);
-      return model;
-    })().finally(() => this.modelPromises.delete(key));
-    this.modelPromises.set(key, p);
+    })().catch((e) => { if (this.bergamotPromise === p) this.bergamotPromise = null; throw e; });
     return p;
   }
 
+  /** Drop the WASM instance with every model in it; the garbage collector frees its memory. */
+  #recycle(why) {
+    if (!this.bergamot && !this.bergamotPromise) return;
+    this.log(`engine instance dropped (${why}); ${this.models.size} model(s) unloaded`);
+    clearTimeout(this.idleTimer);
+    this.models.clear();
+    this.service = null;
+    this.bergamot = null;
+    this.bergamotPromise = null;
+  }
+
+  /** Loads the models of a route into the current instance (inside #exclusive). */
+  async #models(route) {
+    const keys = route.map((p) => `${p.from}-${p.to}@${p.version}`);
+    const missing = keys.filter((k) => !this.models.has(k));
+    if (missing.length && this.models.size + missing.length > ENGINE_CONST.MAX_LOADED_MODELS) this.#recycle("another language pair");
+    const B = await this.initBergamot();
+    const out = [];
+    for (let i = 0; i < route.length; i++) {
+      if (!this.models.has(keys[i])) this.models.set(keys[i], await this.#loadModel(B, route[i]));
+      out.push(this.models.get(keys[i]));
+    }
+    return out;
+  }
+
+  async #loadModel(B, pair) {
+    const t0 = performance.now();
+    const db = await this.db();
+    const tx = db.transaction("fileData");
+    const store = tx.objectStore("fileData");
+    const buffers = {};
+    await Promise.all(pair.files.map(async (f) => {
+      const buf = await idbReq(store.get(f.id));
+      if (!buf) throw userError(`The ${nameOf(pair.from)} → ${nameOf(pair.to)} model is incomplete on this Mac. Delete it on the Languages page and download it again.`);
+      buffers[f.fileType] = { buf, name: f.name };
+    }));
+    const mem = {};
+    for (const [type, { buf }] of Object.entries(buffers)) {
+      const a = new B.AlignedMemory(buf.byteLength, ENGINE_CONST.ALIGN[type]);
+      a.getByteArrayView().set(new Uint8Array(buf));
+      mem[type] = a;
+    }
+    const vocabs = new B.AlignedMemoryList();
+    if (mem.vocab) vocabs.push_back(mem.vocab);
+    else { vocabs.push_back(mem.srcvocab); vocabs.push_back(mem.trgvocab); }
+    // Same settings as Firefox's translations-engine.worker.js. "workspace" is Marian's scratch memory in MB.
+    const cfg = {
+      "beam-size": "1", normalize: "1.0", "word-penalty": "0", "max-length-break": "128",
+      "mini-batch-words": "1024", workspace: "128", "max-length-factor": "2.0", "skip-cost": "true",
+      "cpu-threads": "0", quiet: "true", "quiet-translation": "true",
+      "gemm-precision": buffers.model.name.endsWith("intgemm8.bin") ? "int8shiftAll" : "int8shiftAlphaAll",
+      alignment: "soft",
+    };
+    const indent = "            ";
+    const config = "\n" + Object.entries(cfg).map(([k, v]) => `${indent}${k}: ${v}\n`).join("") + indent;
+    const model = new B.TranslationModel(pair.from, pair.to, config, mem.model, mem.lex || null, vocabs, null);
+    this.log(`model ${pair.from}-${pair.to} ${pair.version} loaded in ${Math.round(performance.now() - t0)} ms`);
+    return model;
+  }
+
+  /** Route for a translation; downloads only pairs with no complete version on disk (`allowDownload`). */
+  async #prepared(from, to, onProgress, { allowDownload }) {
+    const route = await this.#resolve(from, to);
+    if (!route) throw userError(`There is no language model for ${nameOf(from)} → ${nameOf(to)} yet.`);
+    if (route.every((p) => p.installed)) return route;
+    if (!allowDownload) throw userError(`The ${nameOf(from)} → ${nameOf(to)} model isn't downloaded yet.`);
+    for (const pair of route) if (!pair.installed) await this.ensureDownloaded(pair, onProgress);
+    const again = await this.#resolve(from, to);
+    if (!again || !again.every((p) => p.installed)) throw userError(`The ${nameOf(from)} → ${nameOf(to)} model couldn't be saved. Try again.`);
+    return again;
+  }
+
   /** Download (if needed) and load the models for from → to. */
-  async prepare({ from, to }, onProgress) {
-    const route = await this.route(from, to);
-    if (!route) throw new Error(`No language model for ${from} → ${to}.`);
-    for (const pair of route) await this.ensureDownloaded(pair, onProgress);
-    for (const pair of route) await this.loadModel(pair);
+  async prepare({ from, to }, onProgress, meta) {
+    const route = await this.#prepared(from, to, onProgress, { allowDownload: true });
+    if (route.length) await this.#exclusive({ ...meta, priority: "high" }, () => this.#models(route));
     return { route: route.map((p) => [p.from, p.to]) };
   }
 
   /**
    * items: [{ text, html }]. Returns { texts, ms }. Leading/trailing whitespace is kept as in Firefox,
-   * soft hyphens are removed (they break tokenisation), empty items are passed through.
+   * soft hyphens and C0 control characters are removed (they break tokenisation; NUL aborts the HTML parser),
+   * empty items are passed through. args.priority "high": first screen or bubble.
    */
-  async translate({ from, to, items }) {
-    const route = await this.route(from, to);
-    if (!route) throw new Error(`No language model for ${from} → ${to}.`);
-    if (!route.length) return { texts: items.map((i) => i.text), ms: 0 };
-    const models = [];
-    for (const pair of route) models.push(await this.loadModel(pair));
-    const B = this.bergamot;
-    const out = new Array(items.length);
-    const idx = [];
-    const msgs = new B.VectorString();
-    const opts = new B.VectorResponseOptions();
-    const ws = [];
-    items.forEach((it, i) => {
-      const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(it.text);
-      const core = m[2].replaceAll("­", "");
-      if (!core) { out[i] = it.text; return; }
-      idx.push(i); ws.push([m[1], m[3]]);
-      msgs.push_back(core);
-      opts.push_back({ qualityScores: false, alignment: true, html: !!it.html });
-    });
-    const t0 = performance.now();
-    let responses = null;
-    try {
-      if (idx.length) {
-        responses = models.length === 1
-          ? this.service.translate(models[0], msgs, opts)
-          : this.service.translateViaPivoting(models[0], models[1], msgs, opts);
-        for (let j = 0; j < idx.length; j++) out[idx[j]] = ws[j][0] + responses.get(j).getTranslatedText() + ws[j][1];
+  async translate({ from, to, items, priority }, onProgress, meta) {
+    // Queued at once (the route is resolved inside the job), so jobs that arrive together are ordered by priority.
+    return this.#exclusive({ ...meta, priority: (meta && meta.priority) || priority }, async () => {
+      const route = await this.#prepared(from, to, null, { allowDownload: false });
+      if (!route.length) return { texts: items.map((i) => i.text), ms: 0 };
+      const models = await this.#models(route);
+      const B = this.bergamot;
+      const out = new Array(items.length);
+      const idx = [];
+      const msgs = new B.VectorString();
+      const opts = new B.VectorResponseOptions();
+      const ws = [];
+      items.forEach((it, i) => {
+        const text = String(it.text == null ? "" : it.text);
+        const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+        // eslint-disable-next-line no-control-regex
+        const core = m[2].replace(/[\u00ad\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "");
+        if (!core.trim()) { out[i] = text; return; }
+        idx.push(i); ws.push([m[1], m[3]]);
+        msgs.push_back(core);
+        opts.push_back({ qualityScores: false, alignment: true, html: !!it.html });
+      });
+      const t0 = performance.now();
+      let responses = null;
+      try {
+        if (idx.length) {
+          responses = models.length === 1
+            ? this.service.translate(models[0], msgs, opts)
+            : this.service.translateViaPivoting(models[0], models[1], msgs, opts);
+          for (let j = 0; j < idx.length; j++) out[idx[j]] = ws[j][0] + responses.get(j).getTranslatedText() + ws[j][1];
+        }
+      } catch (e) {
+        // After a trap or abort the instance's state is unknown: start a fresh one for the next job.
+        if (typeof console !== "undefined") console.warn("[engine] translate:", e && e.message);
+        this.#recycle("engine error");
+        throw userError("The translation engine stopped on this text. Try again.", e);
+      } finally {
+        try { msgs.delete(); opts.delete(); if (responses) responses.delete(); } catch { /* instance gone */ }
       }
-    } finally {
-      msgs.delete(); opts.delete(); if (responses) responses.delete();
-    }
-    return { texts: out, ms: Math.round(performance.now() - t0) };
+      return { texts: out, ms: Math.round(performance.now() - t0) };
+    });
   }
 
   /* ---------- language detection (fastText lid.176, as Firefox used before its move to CLD2) ---------- */
@@ -417,4 +628,4 @@ class TranslatorEngine {
   }
 }
 
-if (typeof module !== "undefined") module.exports = { TranslatorEngine, compareVersions, recordAllowed };
+if (typeof module !== "undefined") module.exports = { TranslatorEngine, compareVersions, recordAllowed, splitPair };

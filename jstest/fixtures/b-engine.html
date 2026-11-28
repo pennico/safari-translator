@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>engine harness (wave B)</title></head>
+<body><p>Runs extension/engine/worker.js as a plain page (no extension APIs), as Safari's background page does. See test-b.mjs.</p>
+<script>
+window.mk = () => {
+  const w = new Worker("/ext/engine/worker.js");
+  let seq = 0; const pending = new Map();
+  const ready = new Promise((r) => w.addEventListener("message", ({ data }) => { if (data.ready) r(); }));
+  w.onmessage = ({ data }) => { const p = pending.get(data.id); if (!p || data.progress) return; pending.delete(data.id); data.error ? p.reject(new Error(data.error)) : p.resolve(data.result); };
+  const call = (method, args, meta) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); w.postMessage({ id, method, args, meta }); });
+  return { w, ready, call };
+};
+const T = { da: "Regeringen vil sænke skatten på arbejde, siger statsministeren i dag.", de: "Die Regierung will die Steuern auf Arbeit senken.",
+  sv: "Regeringen vill sänka skatten på arbete.", en: "The government wants to cut taxes on work, the prime minister says." };
+const JOBS = [["da", "en"], ["de", "en"], ["sv", "en"], ["en", "it"]];
+window.download = async () => {
+  const e = mk(); await e.ready;
+  for (const [f, t] of JOBS) await e.call("download", { from: f, to: t });
+  e.w.terminate();
+};
+// Concurrent pivot translation and model loads (the gate's perf-2 race), 3 fresh workers.
+window.runRace = async () => {
+  const out = [];
+  for (let i = 0; i < 3; i++) {
+    const x = mk(); await x.ready;
+    await x.call("prepare", { from: "da", to: "en" });
+    const r = await Promise.allSettled([
+      x.call("translate", { from: "da", to: "it", items: [{ text: T.da, html: false }] }),
+      x.call("prepare", { from: "de", to: "en" }),
+      x.call("prepare", { from: "sv", to: "en" }),
+      x.call("translate", { from: "sv", to: "en", items: [{ text: T.sv, html: false }] }),
+    ]);
+    out.push(...r.filter((v) => v.status === "rejected").map((v) => v.reason.message));
+    x.w.terminate();
+  }
+  return { errors: out };
+};
+// 40 sequential calls over 4 models (the gate's perf-1 rotation).
+window.runRotate = async () => {
+  const x = mk(); await x.ready;
+  const errors = [], samples = [];
+  for (let i = 0; i < 40; i++) {
+    const [f, t] = JOBS[i % 4];
+    try { const r = await x.call("translate", { from: f, to: t, items: [{ text: T[f], html: false }] }); if (i < 4) samples.push(`${f}-${t}: ${r.texts[0].slice(0, 60)}`); }
+    catch (e) { errors.push(`${i}:${f}-${t} ${e.message}`); }
+  }
+  x.w.terminate();
+  return { errors, samples };
+};
+</script></body></html>

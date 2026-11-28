@@ -11,15 +11,13 @@
 
 const IS_SW = typeof ServiceWorkerGlobalScope !== "undefined" && self instanceof ServiceWorkerGlobalScope;
 if (IS_SW) {
-  importScripts("../shared/common.js", "../engine/vendor/fzstd.js", "../engine/vendor/bergamot-translator.js",
-    "../engine/vendor/fasttext_wasm.js", "../engine/vendor/fasttext.js", "../engine/engine.js");
+  importScripts("../shared/common.js");
+  importScripts(...ENGINE_SCRIPTS.map((s) => "../" + s));
 }
 
 /* ---------- engine host ---------- */
-// Seam for a later optional "better quality" engine (cloud API): it would be a second host with the same
-// call(method, args, onProgress) interface, chosen per request from a setting. Not built.
-const VENDOR_SCRIPTS = ["engine/vendor/fzstd.js", "engine/vendor/bergamot-translator.js", "engine/vendor/fasttext_wasm.js",
-  "engine/vendor/fasttext.js", "engine/engine.js"];
+// The engine runs on this device only: page text never leaves it (no cloud engine, by design).
+// call(method, args, onProgress, meta): meta = { tab, priority } for the engine's scheduler (engine.js).
 
 const engineHost = (() => {
   let inline = null;
@@ -29,22 +27,21 @@ const engineHost = (() => {
   }));
   if (IS_SW || typeof Worker === "undefined") {
     return {
-      kind: "inline",
-      call: (method, args, onProgress) => makeInline()[method](args || {}, onProgress),
+      call: (method, args, onProgress, meta) => makeInline()[method](args || {}, onProgress, meta || {}),
       reset() { inline = null; }, // drop the engine and its memory (as when the background is unloaded)
     };
   }
   // Background page: a Worker, or — if Safari won't start one here — the same engine in this page.
   let worker = null, ready = false, broken = false, seq = 0, loaded = null;
   const pending = new Map();
-  const loadScripts = () => (loaded ||= VENDOR_SCRIPTS.reduce((prev, src) => prev.then(() => new Promise((res, rej) => {
+  const loadScripts = () => (loaded ||= ENGINE_SCRIPTS.reduce((prev, src) => prev.then(() => new Promise((res, rej) => {
     const el = document.createElement("script");
     el.src = api.runtime.getURL(src);
     el.onload = res;
     el.onerror = () => rej(new Error(`can't load ${src}`));
     document.head.append(el);
   })), Promise.resolve()));
-  const callInline = async (method, args, onProgress) => { await loadScripts(); return makeInline()[method](args || {}, onProgress); };
+  const callInline = async (method, args, onProgress, meta) => { await loadScripts(); return makeInline()[method](args || {}, onProgress, meta || {}); };
   const giveUp = (why) => {
     console.warn(`[engine] worker failed (${why}); running the engine in the background page`);
     broken = true;
@@ -52,7 +49,7 @@ const engineHost = (() => {
     pending.clear();
     if (worker) worker.terminate();
     worker = null;
-    for (const p of list) callInline(p.method, p.args, p.onProgress).then(p.resolve, p.reject);
+    for (const p of list) callInline(p.method, p.args, p.onProgress, p.meta).then(p.resolve, p.reject);
   };
   const start = () => {
     ready = false;
@@ -79,7 +76,6 @@ const engineHost = (() => {
   };
   try { navigator.storage.persist().catch(() => {}); } catch { /* not offered */ }
   return {
-    get kind() { return broken ? "page" : "worker"; },
     reset() {
       if (worker) worker.terminate();
       worker = null;
@@ -87,19 +83,34 @@ const engineHost = (() => {
       for (const p of pending.values()) p.reject(new Error("The translation engine was restarted."));
       pending.clear();
     },
-    call(method, args, onProgress) {
-      if (broken) return callInline(method, args, onProgress);
+    call(method, args, onProgress, meta) {
+      if (broken) return callInline(method, args, onProgress, meta);
       if (!worker) start();
       const id = ++seq;
       return new Promise((resolve, reject) => {
-        pending.set(id, { resolve, reject, onProgress, method, args });
-        worker.postMessage({ id, method, args });
+        pending.set(id, { resolve, reject, onProgress, method, args, meta });
+        worker.postMessage({ id, method, args, meta });
       });
     },
   };
 })();
 
-const ENGINE_METHODS = new Set(["languages", "detect", "prepare", "translate", "remove", "download"]);
+const METHODS = new Set(ENGINE_METHODS);
+const PAGE_METHODS = new Set(["languages", "route", "detect", "prepare", "translate"]); // content scripts may call these
+
+/** Who sent a message: an extension page (popup, Languages page; also when opened in a tab) or a content script. */
+function fromExtensionPage(sender) {
+  return !!sender && typeof sender.url === "string" && sender.url.startsWith(api.runtime.getURL(""));
+}
+
+/** Engine call on behalf of a sender, with its scheduler tag (round-robin per tab) and the checks per sender. */
+function engineFor(sender, method, args, onProgress) {
+  if (!METHODS.has(method)) throw new Error(`unknown engine method ${method}`);
+  const page = fromExtensionPage(sender);
+  if (!page && !PAGE_METHODS.has(method)) throw new Error(`engine method ${method} is for extension pages only`);
+  const meta = { tab: page ? "ext" : sender.tab ? sender.tab.id : "", priority: args && args.priority === "high" ? "high" : "normal" };
+  return engineHost.call(method, args, onProgress, meta);
+}
 
 /* ---------- tab state (badge, frames that load later) ---------- */
 const tabState = new Map(); // tabId -> { state, from, to }
@@ -138,7 +149,8 @@ async function sendToTab(tabId, msg, frameId) {
     return await api.tabs.sendMessage(tabId, msg, opts);
   } catch (e) {
     // No content script there yet (page opened before install, or the site isn't allowed yet but the user just
-    // clicked our button: activeTab). Inject and try once more.
+    // clicked our button: activeTab). Inject and try once more. scripting.executeScript with allFrames also reaches
+    // about:blank and srcdoc frames (it matches them by their parent's origin, like match_origin_as_fallback).
     const target = frameId == null ? { tabId, allFrames: true } : { tabId, frameIds: [frameId] };
     await api.scripting.executeScript({ target, files: ["shared/common.js", "content/content.js"] });
     return await api.tabs.sendMessage(tabId, msg, opts);
@@ -166,43 +178,74 @@ async function toggleTab(tabId) {
   return translateTab(tabId, from, target);
 }
 
+/* ---------- automatic runs (sec-7) ---------- */
+/**
+ * An automatic run ("Always translate" site) may download only the pair stored with the site when the box was ticked
+ * (or, for an entry with a fixed language, that language into the current target). Anything else that still needs a
+ * download is answered with { needsDownload } and the content script offers a Download button.
+ */
+async function autoCheck(host, from, to) {
+  const settings = await getSettings();
+  const site = host && Object.hasOwn(settings.always, host) ? settings.always[host] : null;
+  let r;
+  try { r = await engineHost.call("route", { from, to }, null, { tab: "", priority: "high" }); } catch { return null; }
+  if (!r || !r.route || !r.need) return null; // nothing to download (or no model: the run reports it as before)
+  const allowed = site && site.pair && typeof site.pair === "object" ? `${site.pair.from}-${site.pair.to}`
+    : site && site.from && site.from !== "auto" ? `${site.from}-${settings.target}` : null;
+  if (allowed === `${from}-${to}`) return null;
+  return { needsDownload: { from, to, size: r.need, pairs: r.route.filter((p) => !p.installed).map((p) => [p.from, p.to]) } };
+}
+
 /* ---------- messages ---------- */
 async function handle(msg, sender) {
-  const tabId = msg.tabId != null ? msg.tabId : sender.tab ? sender.tab.id : null; // popup passes tabId
+  const page = fromExtensionPage(sender);
+  // A content script acts only on its own tab; extension pages (popup) name the tab.
+  const tabId = page ? (msg.tabId != null ? msg.tabId : sender.tab ? sender.tab.id : null) : sender.tab ? sender.tab.id : null;
+  const top = !page && sender.frameId === 0;
   switch (msg.type) {
     case "engine": {
-      if (!ENGINE_METHODS.has(msg.method)) throw new Error(`unknown engine method ${msg.method}`);
       const onProgress = (p) => {
         const m = { type: "progress", ...p };
         if (sender.tab) api.tabs.sendMessage(sender.tab.id, m, { frameId: 0 }).catch(() => {});
         Promise.resolve(api.runtime.sendMessage(m)).catch(() => {}); // popup / Languages page, if open
       };
-      return engineHost.call(msg.method, msg.args, onProgress);
+      return engineFor(sender, msg.method, msg.args, onProgress);
     }
     case "hello": { // a content script started: should it translate right away?
+      if (page || tabId == null) return { auto: null };
       const settings = await getSettings();
       let host = "";
       try { host = new URL(sender.url).hostname; } catch { /* no url */ } // sender.url: the frame's own URL (tab.url needs "tabs")
       const st = await getTabState(tabId);
       if (sender.frameId === 0) {
         if (st.state !== "idle") await setTabState(tabId, { state: "idle" }); // a new page in this tab
-        const site = settings.always[host];
+        const site = host && Object.hasOwn(settings.always, host) ? settings.always[host] : null;
         return { auto: site ? { from: site.from, to: settings.target } : null, chip: settings.chip };
       }
       // A sub-frame: follow the tab.
       return { auto: st.state === "translated" || st.state === "translating" ? { from: st.from, to: st.to } : null };
     }
     case "state": // from the top frame
-      if (sender.frameId === 0 && tabId != null) await setTabState(tabId, { state: msg.state, from: msg.from, to: msg.to });
+      if (top && tabId != null) await setTabState(tabId, { state: msg.state, from: msg.from, to: msg.to });
       return {};
-    case "translateTab": // from the top frame (auto-translate) or the popup: all frames of the tab
-      return translateTab(tabId, msg.from, msg.to, msg.manual !== false);
+    case "translateTab": { // from the popup, or from the top frame (automatic run, or the chip's Download button)
+      if (tabId == null || (!page && !top)) throw new Error("not allowed from this frame");
+      const { from, to } = msg;
+      const manual = msg.manual !== false;
+      if (!page && !manual) {
+        let host = "";
+        try { host = new URL(sender.url).hostname; } catch { /* no url */ }
+        const blocked = await autoCheck(host, from, to);
+        if (blocked) return blocked;
+      }
+      return translateTab(tabId, from, to, manual);
+    }
     case "restoreTab":
+      if (tabId == null) throw new Error("no tab");
       return restoreTab(tabId);
     case "tabStatus": // popup
+      if (!page) throw new Error("tabStatus is for extension pages only");
       return sendToTab(msg.tabId, { type: "status" }, 0);
-    case "hostKind":
-      return { kind: engineHost.kind };
     default:
       throw new Error(`unknown message ${msg.type}`);
   }
@@ -216,9 +259,8 @@ api.runtime.onConnect.addListener((port) => {
     const post = (m) => { if (alive) try { port.postMessage(m); } catch { alive = false; } };
     const beat = setInterval(() => post({ heartbeat: true }), 10_000);
     try {
-      if (!ENGINE_METHODS.has(method)) throw new Error(`unknown engine method ${method}`);
       let last = 0;
-      const result = await engineHost.call(method, args, (p) => {
+      const result = await engineFor(port.sender, method, args, (p) => {
         const now = Date.now();
         if (now - last > 150 || p.loaded === p.total) {
           last = now;
