@@ -1,0 +1,59 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report security issues **privately** through GitHub's private
+vulnerability reporting:
+[Security tab → "Report a vulnerability"](https://github.com/pennico/safari-translator/security/advisories/new).
+Only the maintainer can see the report.
+
+Please don't open a public issue with security details. If the form is
+unavailable, open an issue that only asks for a private channel. You can
+expect an acknowledgement within a week. Fixes go to `main` and into a new
+tagged release; there are no maintained release branches, so only the latest
+release is supported.
+
+## Security model
+
+The extension runs on every website (so that "Always translate" and
+right-click work everywhere) and reads page text, so it is built to keep that
+text on the Mac and to give pages nothing they could use against it.
+
+**Page text stays on the Mac.** Only the content script and the engine (in the
+extension's background) see it. The only network use is Mozilla's model list
+(`firefox.settings.services.mozilla.com`) and model files
+(`firefox-settings-attachments.cdn.mozilla.net`); neither request contains page
+content. There are no accounts, analytics or settings sync.
+
+**What a page can reach.** Web pages cannot message the extension: there is no
+`externally_connectable`, and its UI on the page (the selection bubble, the
+note) sits in a closed shadow root. The engine's output is treated as text: a
+small parser reads it, and it is never inserted as HTML, so a crafted
+translation can change words but cannot run script in the page.
+
+**Models.** Models are downloaded on first use and checked against the SHA-256
+in Mozilla's model list, packed and unpacked; corrupt or truncated files are
+refused. The list itself is trusted on its HTTPS connection to Mozilla: its
+content signature (which Firefox checks) is not verified yet, so someone who
+can rewrite that response can make the extension use a different model from
+the list. The output still stays text.
+
+**Bundled code.** The engine is Mozilla's `bergamot-translator` WebAssembly
+build with Firefox's glue, pinned by hash in `tools/fetch-engine.mjs`; the
+extension loads no code from the network.
+
+**No secrets** are in this repository; CI scans the tree for private patterns.
+
+## In scope
+
+- page text, or anything that identifies the pages you visit, leaving the Mac;
+- a web page running script in the extension, reaching its background, or
+  making it act on another tab;
+- script injection through translated text, page attributes or the page's
+  title;
+- a page reading or changing the extension's UI, settings or stored models;
+- a model file that passes the checks but is not the one the list names, or
+  a crafted model that does more than change the translated text.
+
+Weaknesses that depend only on a compromised Safari renderer, or on a page
+changing its own text, are welcome but rated lower.
