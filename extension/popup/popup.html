@@ -14,13 +14,13 @@
     <span class="arrow" aria-hidden="true">→</span>
     <label class="lang"><span class="muted small">To</span><select id="to"></select></label>
   </div>
-  <p id="note" class="note muted small">Checking the page…</p>
-  <div id="progress" class="bar" hidden><i></i></div>
+  <p id="note" class="note muted small" aria-live="polite">Checking the page…</p>
+  <div id="progress" class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="Downloading" hidden><i></i></div>
   <button id="main" class="primary wide" disabled>Translate</button>
   <label class="check"><input type="checkbox" id="always"> <span id="alwaysLabel">Always translate this site</span></label>
   <footer>
     <button id="languages" class="link">Languages…</button>
-    <span class="muted small" title="Keyboard shortcut: translate or show the original"><kbd>⇧⌘Y</kbd></span>
+    <span class="muted small" title="Keyboard shortcut: translate or show the original"><kbd id="shortcut">⇧⌘Y</kbd></span>
   </footer>
 </main>
 <script src="../shared/common.js"></script>

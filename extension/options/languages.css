@@ -9,15 +9,17 @@ section { background: var(--panel); border: 1px solid var(--line); border-radius
 table { width: 100%; border-collapse: collapse; }
 td, th { text-align: left; padding: 6px 4px; border-top: 1px solid var(--line); vertical-align: middle; }
 th { font-weight: 500; color: var(--muted); font-size: 12px; border-top: none; }
-td.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-td.act { text-align: right; white-space: nowrap; width: 1%; }
+td.num, th.num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+td.act, th.act { text-align: right; white-space: nowrap; width: 1%; }
 td.act .bar { width: 110px; display: inline-block; vertical-align: middle; }
 td.act button { white-space: nowrap; }
 .ok { color: var(--ok); }
-#filter { width: 100%; font: inherit; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); margin: 4px 0 8px; }
+#filter { width: 100%; font: inherit; padding: 6px 8px; border-radius: 7px; border: 1px solid var(--control-line); background: var(--bg); color: var(--fg); margin: 4px 0 8px; }
 footer p { margin: 4px 0; }
 .arrow { display: none; }
 @media (max-width: 560px) {
   .verb { display: none; } .arrow { display: inline; }
   td.act button { padding: 4px 8px; }
   .row > label:first-child, .row > span:first-child { min-width: 0; width: 100%; } }
+td.act .rowmsg { white-space: normal; max-width: 260px; margin-top: 4px; text-align: right; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

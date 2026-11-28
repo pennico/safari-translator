@@ -17,7 +17,7 @@ security find-identity -v -p codesigning        # an "Apple Development: …" id
   Accounts add your Apple ID, then Manage Certificates… › **+** › **Apple Development**. Without one, build with
   `--unsigned` (see below).
 
-## Try it without building (Safari 18.4+)
+## Try it without building (Safari 26+)
 
 Safari can load the extension folder directly, until it quits or for 24 hours:
 

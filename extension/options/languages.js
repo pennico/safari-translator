@@ -3,19 +3,23 @@
 const $ = (id) => document.getElementById(id);
 let settings = null, langs = null;
 const busy = new Map(); // "da-en" -> progress element
+const outcome = new Map(); // "da-en" -> { ok, text }: the last download's result, shown in its row (ux-6)
 
 function h(tag, props = {}, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === "on") for (const [ev, fn] of Object.entries(v)) e.addEventListener(ev, fn);
     else if (k === "class") e.className = v;
+    else if (k === "dataset") Object.assign(e.dataset, v);
+    else if (k === "role" || k.includes("-")) e.setAttribute(k, v);
     else e[k] = v;
   }
   e.append(...kids.filter((k) => k != null && k !== false));
   return e;
 }
 const status = (t, cls = "") => { $("status").className = cls; $("status").textContent = t; };
-const pairName = (p) => `${langNames(p.from)} → ${langNames(p.to)}`;
+const nameOf = (c) => { try { const n = langNames(c); return typeof n === "string" && n ? n : String(c); } catch { return String(c); } };
+const pairName = (p) => `${nameOf(p.from)} → ${nameOf(p.to)}`;
 
 async function load(refresh = false) {
   settings = await getSettings();
@@ -29,18 +33,29 @@ async function load(refresh = false) {
 }
 
 function render() {
+  // Keep keyboard focus on the same control across the re-render (ux-6): controls carry data-focus keys.
+  const active = document.activeElement;
+  const focusKey = active && active.dataset ? active.dataset.focus : null;
+  renderAll();
+  if (focusKey) {
+    const again = document.querySelector(`[data-focus="${CSS.escape(focusKey)}"]`);
+    if (again && again !== document.activeElement) again.focus();
+  }
+}
+
+function renderAll() {
   // Settings
   const tos = new Set(["en"]);
   if (langs) for (const p of langs.pairs) if (!p.orphan) tos.add(p.to);
   const target = $("target");
-  target.replaceChildren(...[...tos].sort((a, b) => langNames(a).localeCompare(langNames(b)))
-    .map((c) => h("option", { value: c, textContent: langNames(c) })));
+  target.replaceChildren(...[...tos].sort((a, b) => nameOf(a).localeCompare(nameOf(b)))
+    .map((c) => h("option", { value: c, textContent: nameOf(c) })));
   target.value = settings.target;
   $("chip").checked = settings.chip !== false;
   const sites = Object.entries(settings.always).sort(([a], [b]) => a.localeCompare(b));
   $("sites").replaceChildren(...(sites.length ? sites.map(([host, v]) => h("div", { class: "row" },
     h("span", { class: "mono", textContent: host }),
-    h("span", { class: "muted small", textContent: v.from && v.from !== "auto" ? `from ${langNames(v.from)}` : "language detected" }),
+    h("span", { class: "muted small", textContent: v.from && v.from !== "auto" ? `from ${nameOf(v.from)}` : "language detected" }),
     h("button", { class: "link", textContent: "Remove", on: { click: async () => {
       delete settings.always[host];
       await setSettings({ always: settings.always });
@@ -54,13 +69,14 @@ function render() {
   const total = inst.reduce((s, p) => s + p.installedSize, 0);
   $("total").textContent = inst.length ? `· ${fmtMB(total)}` : "";
   $("installed").replaceChildren(inst.length ? h("table", {},
-    h("tr", {}, h("th", { textContent: "Direction" }), h("th", { textContent: "Model" }), h("th", { class: "num", textContent: "Size" }), h("th")),
+    h("tr", {}, h("th", { textContent: "Direction" }), h("th", { textContent: "Model" }), h("th", { class: "num", textContent: "Size" }), h("th", {}, h("span", { class: "sr", textContent: "Action" }))),
     ...inst.map((p) => h("tr", {},
       h("td", { textContent: pairName(p) }),
       h("td", { class: "muted small", textContent: [p.architecture, p.version && `v${p.version}`, p.partial && "incomplete",
         p.outdated && "newer version available", p.orphan && "no longer offered"].filter(Boolean).join(" · ") }),
       h("td", { class: "num", textContent: fmtMB(p.installedSize) }),
-      h("td", { class: "act" }, h("button", { class: "danger", textContent: "Delete", on: { click: () => remove(p) } })))))
+      h("td", { class: "act" }, h("button", { class: "danger", textContent: "Delete", "aria-label": `Delete ${pairName(p)}, ${fmtMB(p.installedSize)}`,
+        dataset: { focus: `del-${p.from}-${p.to}` }, on: { click: () => remove(p) } })))))
     : h("p", { class: "muted", textContent: "No language models yet. The first translation downloads the one it needs." }));
 
   // Available, grouped by language (each with its two directions to/from English)
@@ -75,38 +91,50 @@ function render() {
     row[p.from === langs.pivot ? "fromPivot" : "toPivot"] = p;
     byLang.set(L, row);
   }
-  const rows = [...byLang.entries()].sort(([a], [b]) => langNames(a).localeCompare(langNames(b)))
-    .filter(([L]) => !filter || langNames(L).toLowerCase().includes(filter) || L.includes(filter));
+  const rows = [...byLang.entries()].sort(([a], [b]) => nameOf(a).localeCompare(nameOf(b)))
+    .filter(([L]) => !filter || nameOf(L).toLowerCase().includes(filter) || L.includes(filter));
   const cell = (p) => {
     if (!p) return h("td", { class: "act muted small", textContent: "—" });
     const key = `${p.from}-${p.to}`;
+    const res = outcome.get(key);
     let action;
     if (busy.has(key)) action = busy.get(key);
-    else if (p.installed && !p.outdated) action = h("span", { class: "small ok", textContent: "✓ On this Mac" });
+    else if (p.installed && !p.outdated) action = h("span", { class: "small ok", textContent: res && res.ok ? "✓ Downloaded" : "✓ On this Mac",
+      tabIndex: -1, dataset: { focus: `dl-${key}` } });
     else action = h("button", { title: `${pairName(p)}: ${p.architecture || ""} model, ${fmtMB(p.size)} on disk`,
-      on: { click: () => download(p) } },
+      "aria-label": `${p.outdated ? "Update" : "Download"} ${pairName(p)}, ${fmtMB(p.downloadSize)}`,
+      dataset: { focus: `dl-${key}` }, on: { click: () => download(p) } },
       h("span", { class: "verb", textContent: `${p.outdated ? "Update" : "Download"} · ` }), h("span", { class: "arrow", textContent: "↓ " }), fmtMB(p.downloadSize));
-    return h("td", { class: "act" }, action);
+    const err = res && !res.ok ? h("div", { class: "small err rowmsg", role: "alert", textContent: res.text }) : null;
+    return h("td", { class: "act" }, action, err);
   };
   $("available").replaceChildren(h("table", {},
-    h("tr", {}, h("th", { textContent: "Language" }), h("th", { class: "act", textContent: `→ ${langNames(langs.pivot)}` }),
-      h("th", { class: "act", textContent: `${langNames(langs.pivot)} →` })),
-    ...rows.map(([L, r]) => h("tr", {}, h("td", { textContent: langNames(L) }), cell(r.toPivot), cell(r.fromPivot))),
+    h("tr", {}, h("th", { textContent: "Language" }), h("th", { class: "act", textContent: `→ ${nameOf(langs.pivot)}` }),
+      h("th", { class: "act", textContent: `${nameOf(langs.pivot)} →` })),
+    ...rows.map(([L, r]) => h("tr", {}, h("td", { textContent: nameOf(L) }), cell(r.toPivot), cell(r.fromPivot))),
     ...other.map((p) => h("tr", {}, h("td", { textContent: pairName(p) }), cell(p), h("td")))));
 }
 
 async function download(p) {
   const key = `${p.from}-${p.to}`;
-  const bar = h("div", { class: "bar", title: "Downloading" }, h("i"));
+  const bar = h("div", { class: "bar", title: "Downloading", role: "progressbar", tabIndex: -1, dataset: { focus: `dl-${key}` },
+    "aria-label": `Downloading ${pairName(p)}`, "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": "0" }, h("i"));
+  const hadFocus = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.focus === `dl-${key}`;
   busy.set(key, bar);
+  outcome.delete(key);
   render();
+  if (hadFocus) bar.focus(); // the button became the bar: keep focus in this row
   try {
     await engineLong("download", { from: p.from, to: p.to }, (pr) => {
-      bar.firstChild.style.width = `${pr.total ? Math.round((pr.loaded / pr.total) * 100) : 0}%`;
+      const pct = pr.total ? Math.min(100, Math.round((pr.loaded / pr.total) * 100)) : 0;
+      bar.firstChild.style.width = `${pct}%`;
+      bar.setAttribute("aria-valuenow", String(pct));
       bar.title = `${fmtMB(pr.loaded)} of ${fmtMB(pr.total)}`;
     });
+    outcome.set(key, { ok: true });
     status(`${pairName(p)} downloaded.`);
   } catch (e) {
+    outcome.set(key, { ok: false, text: `Download failed: ${e.message}` });
     status(`${pairName(p)}: ${e.message}`, "err");
   } finally {
     busy.delete(key);

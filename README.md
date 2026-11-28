@@ -15,9 +15,10 @@ limits, works offline once a language is downloaded, and page text never leaves 
 
 ## What it does
 
-- **Toolbar button**: a popup with From (detected, changeable) → To (English by default, remembered), Translate /
-  Show original, "Always translate <site>" and Languages…. **⇧⌘Y** does the same as the button: translate with the
-  detected language, press again for the original.
+- **Toolbar button**: a popup with From (detected, changeable) → To (English by default, remembered), Translate
+  (Stop while it runs, Show original after), "Always translate <site>" and Languages…. **⇧⌘Y** (or the key Safari
+  assigned, which the popup shows) does the same as the button: translate with the detected language, press again for
+  the original.
 - **Page translation**: the visible part first, then the rest. Links, bold and other inline markup stay where they
   are, and the page's own elements are kept, so its buttons and links still work. Text added later (infinite scroll,
   single-page apps) is translated as it appears; so are `title`, `alt`, `placeholder` and `aria-label`. Code,
@@ -42,6 +43,9 @@ Mozilla's model list (Firefox's Remote Settings collection `translations-models-
 
 Models are downloaded from Mozilla the first time a language is used, checked against Mozilla's SHA-256 (packed and
 unpacked), unpacked (zstd) and kept in the extension's storage. A language pair takes 14–45 MB per direction.
+The SHA-256 values come from the same HTTPS model list as the file addresses, so the check catches corrupt or
+truncated downloads, but the models' authenticity rests on TLS to Mozilla's servers: the extension does not (yet)
+verify the content signature Firefox checks on that list.
 
 ## Install
 
@@ -65,6 +69,10 @@ updating and uninstalling.
   is sent anywhere.
 - The only network use is Mozilla's model list (`firefox.settings.services.mozilla.com`) and model files
   (`firefox-settings-attachments.cdn.mozilla.net`). Neither request contains page content.
+- What Mozilla does learn from those requests: your IP address, which language pairs you download (each model file
+  has its own address, so the pair is visible), and when the extension fetches the model list (at most once a day,
+  and only when the extension is used). Download the languages you need on the Languages page ahead of time if you
+  want no requests while you translate.
 - No accounts, analytics or settings sync. Settings stay in Safari's extension storage.
 - The extension runs on all websites so that "Always translate" and right-click work everywhere, but it does nothing
   on a page until you ask it to (or the site is set to "always").
