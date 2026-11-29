@@ -47,7 +47,7 @@ Options:
 
 | | |
 |---|---|
-| `--no-install` | only build; the app stays in `build/mac/DerivedData/Build/Products/Release/` |
+| `--no-install` | only build; the app stays in `build/mac/DerivedData/Build/Products/Release/` (if an installed copy exists, the build copy is unregistered so Safari lists the extension once) |
 | `--unsigned` | no certificate: an ad hoc signature (see below) |
 | `BUNDLE_ID=com.example.translator tools/mac-build.sh` | your own bundle id (default `dk.pennico.safari-translator`); the extension gets `<id>.Extension` |
 

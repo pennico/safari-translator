@@ -108,6 +108,14 @@ codesign --verify --deep --strict --verbose=2 "$APP"
 codesign -dv "$APP" 2>&1 | grep -E "^(Authority=|TeamIdentifier|Signature=adhoc)" || true
 codesign -dv "$APPEX" 2>&1 | grep -E "^(Identifier|TeamIdentifier)" || true
 
+if [[ "$INSTALL" == 0 && -d "$DEST/$NAME.app" ]]; then
+  # Xcode registers what it builds: with an installed copy, Safari would list the extension twice (and may use this
+  # one). Keep only the installed copy registered; this build stays in the build folder to inspect.
+  pluginkit -r "$APPEX" >/dev/null 2>&1 || true
+  "$LSREG" -u "$APP" >/dev/null 2>&1 || true
+  echo "build copy unregistered, so Safari keeps using $DEST/$NAME.app"
+fi
+
 if [[ "$INSTALL" == 1 ]]; then
   TARGET="$DEST/$NAME.app"
   say "Installing to $TARGET"
