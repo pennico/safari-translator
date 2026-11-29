@@ -52,8 +52,8 @@ Options:
 | `BUNDLE_ID=com.example.translator tools/mac-build.sh` | your own bundle id (default `dk.pennico.safari-translator`); the extension gets `<id>.Extension` |
 
 If the build fails, the full log is `build/mac/xcodebuild.log`. Converter warnings about manifest keys Safari doesn't
-use (`service_worker`, `preferred_environment`, `open_in_tab`, `browser_specific_settings`) are expected: the same
-manifest also loads in Chromium for the tests.
+use (`service_worker`, `preferred_environment`, `open_in_tab`, `browser_specific_settings`, `match_about_blank`,
+`match_origin_as_fallback`) are expected: the same manifest also loads in Chromium for the tests.
 
 ## Turn it on in Safari
 
@@ -81,8 +81,8 @@ turns it off every time it quits, so a signed build is more convenient.
 
 - **Engine**: Safari › Develop › **Web Extension Background Content** › Translator for Safari opens the background's
   Web Inspector. After the first translation its console shows `[engine] engine ready in … ms` and
-  `model da-en loaded in … ms`. `engineHost.kind` says where the engine runs: `"worker"` (a Worker of the background
-  page, the normal case) or `"page"` (Safari refused the Worker; the background page runs it itself).
+  `model da-en loaded in … ms`. The engine normally runs in a Worker of the background page; if Safari
+  refuses the Worker, the console says `[engine] worker failed (…); running the engine in the background page`.
 - **Page side**: the page's Web Inspector, lines starting with `[translator]`.
 - **Models**: the Languages page shows sizes and incomplete downloads, and can delete and re-download a model.
 

@@ -18,7 +18,7 @@ done
 [ -n "$RANGE" ] || [ "${#TAGS[@]}" -gt 0 ] || RANGE="origin/main..HEAD"
 
 D="$(mktemp -d)"
-trap 'rm -rf "$D"' EXIT
+trap 'rm -rf "$D"' EXIT  # the exit code is set explicitly below (bash 3.2 would report the trap's)
 n=0
 if [ -n "$RANGE" ]; then
   revs=$(git rev-list "$RANGE") || { echo "scan-commits: bad range $RANGE" >&2; exit 2; }
@@ -27,7 +27,7 @@ if [ -n "$RANGE" ]; then
     n=$((n + 1))
   done
 fi
-for t in "${TAGS[@]}"; do
+for t in ${TAGS[@]+"${TAGS[@]}"}; do  # empty array + set -u: bash 3.2 (macOS) errors
   [ "$(git cat-file -t "refs/tags/$t" 2>/dev/null)" = tag ] || { echo "scan-commits: no annotated tag $t (lightweight tags have no message)" >&2; continue; }
   git cat-file tag "refs/tags/$t" | sed '/^-----BEGIN PGP SIGNATURE-----$/,$d' > "$D/tag-$n.txt"
   n=$((n + 1))
@@ -36,4 +36,5 @@ done
 printf 'scan-commits placeholder\n' > "$D/zz-placeholder-1.txt"
 printf 'scan-commits placeholder\n' > "$D/zz-placeholder-2.txt"
 echo "scan-commits: $n object(s)"
-exec scripts/scan-private.sh "$D"
+rc=0; scripts/scan-private.sh "$D" || rc=$?
+exit "$rc"

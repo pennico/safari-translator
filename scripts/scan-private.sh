@@ -27,14 +27,17 @@ if [ -n "$EXTRA" ]; then
   PATTERNS="${PATTERNS}|${EXTRA}"
 fi
 
+# No mapfile and no empty "${arr[@]}" under set -u: macOS still ships bash 3.2.
+FILES=()
 if [ $# -gt 0 ]; then
   BASE="$1"
   [ -d "$BASE" ] || die "no directory $BASE"
-  mapfile -t FILES < <(cd "$BASE" && find . -type f ! -path './.git/*' | sed 's|^\./||' | grep -v '^scripts/scan-private\.sh$' | sort)
+  while IFS= read -r f; do FILES+=("$f"); done < <(cd "$BASE" && find . -type f ! -path './.git/*' | sed 's|^\./||' \
+    | { grep -v '^scripts/scan-private\.sh$' || true; } | sort)
 else
   BASE=.
-  mapfile -t FILES < <(git ls-files --cached --others --exclude-standard | grep -v '^scripts/scan-private\.sh$' | sort -u \
-    | while IFS= read -r f; do [ -f "$f" ] && printf '%s\n' "$f"; done)
+  while IFS= read -r f; do [ -f "$f" ] && FILES+=("$f"); done < <(git ls-files --cached --others --exclude-standard \
+    | { grep -v '^scripts/scan-private\.sh$' || true; } | sort -u)
 fi
 [ "${#FILES[@]}" -eq 0 ] && { echo "no files to scan"; exit 0; }
 

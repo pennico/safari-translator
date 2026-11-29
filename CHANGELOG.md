@@ -47,7 +47,7 @@ Licences, tests, CI
   now assert real output.
 - CI: the private-pattern list is a secret; the scan fails on a broken pattern, has generic built-in patterns, never
   prints a match, and also scans commit authors, messages and tags; actions pinned by SHA on Node 24; model cache;
-  shellcheck; WebKit checks.
+  shellcheck; WebKit checks. The scan scripts also run with macOS's bash 3.2 (they fail closed there too).
 
 ## 0.2.0 — 2026-11-17
 First public release.
