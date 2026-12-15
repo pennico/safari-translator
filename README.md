@@ -146,6 +146,7 @@ Languages page has a speed check.
 
 [DEVELOPMENT.md](DEVELOPMENT.md): the layout, the headless tests (Chromium, and the engine in WebKit), updating the
 bundled engine files, and where to look when something fails in Safari.
+Contributions: [CONTRIBUTING.md](CONTRIBUTING.md); security reports: [SECURITY.md](SECURITY.md).
 
 ## Licence
 
