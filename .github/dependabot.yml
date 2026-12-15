@@ -1,0 +1,12 @@
+# Dependency updates for the GitHub Actions in .github/workflows (pinned by commit SHA, the tag in a comment):
+# one grouped pull request a month. The engine files are pinned by SHA-256 in tools/fetch-engine.mjs and updated by
+# hand (DEVELOPMENT.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
