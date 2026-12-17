@@ -29,16 +29,17 @@ plant() { # plant <dir> <text>: two files, the text in the first
 IP="192.16""8.7.7"; MAIL="some.one""@example.org"; HOME_L="/ho""me/someone/x"; TAILNET="box.tail0000.ts"".net"
 SRV="/op""t/someapp/x"; HAND="x/_hand""off/x/"; WORD="zqx""fakeword"
 NOREPLY_GH="123+someone""@users.noreply.github.com"; NOREPLY_A="noreply""@anthropic.com"; WEB_USER="/ho""me/web_user/x"
+DEPENDABOT="support""@github.com"; NEAR1="x.support""@github.com"; NEAR2="support""@github.com.example.org"
 
 plant "$T/clean" "nothing to see"
 expect "clean directory" 0 "" "$T/clean"
 plant "$T/ip" "server at $IP today"
 expect "built-in: home-network address" 1 "$IP" "$T/ip"
-for v in "$MAIL" "$HOME_L" "$TAILNET" "$SRV" "$HAND"; do
+for v in "$MAIL" "$HOME_L" "$TAILNET" "$SRV" "$HAND" "$NEAR1" "$NEAR2"; do
   plant "$T/gen" "see $v here"
   expect "generic: ${v:0:3}… caught" 1 "$v" "$T/gen"
 done
-for v in "$NOREPLY_GH" "$NOREPLY_A" "$WEB_USER"; do
+for v in "$NOREPLY_GH" "$NOREPLY_A" "$WEB_USER" "$DEPENDABOT"; do
   plant "$T/ok" "Co-Authored-By: x <$v>"
   expect "allow-list: ${v:0:5}… passes" 0 "" "$T/ok"
 done

@@ -2,7 +2,8 @@
 # Fails if a file contains a private pattern. Prints file:line (or the file name) only, never the matching text.
 #   built-in, always:  home-network addresses, key- and token-shaped strings, Mac home folders;
 #   built-in, generic: e-mail addresses, Linux home folders, tailnet names, server and handoff paths (with a short
-#                      allow-list: GitHub/Anthropic noreply addresses, Emscripten's /home/web_user, /opt/homebrew);
+#                      allow-list: GitHub/Anthropic noreply addresses, the support address of GitHub in Dependabot's
+#                      sign-off line, Emscripten's /home/web_user, /opt/homebrew);
 #   extra:             PRIVATE_PATTERNS (CI: the repository secret; locally: one regex per line in
 #                      private/patterns.txt, which git ignores).
 # Exit: 0 clean, 1 private pattern found, 2 the scan itself failed (bad extra pattern, unreadable file): fail closed.
@@ -14,7 +15,7 @@ die() { echo "scan-private: $*" >&2; exit 2; }
 
 PATTERNS='192\.168\.[0-9]|(^|[^0-9.])10\.[0-9]+\.[0-9]+\.[0-9]+([^0-9.]|$)|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+|AIza[A-Za-z0-9_-]{10}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_[A-Za-z0-9_]{20}|sk-[A-Za-z0-9-]{20}|-----BEGIN [A-Z ]*PRIVATE KEY|/Users/[A-Za-z]'
 GENERIC='[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|/home/[A-Za-z0-9_.-]+|[A-Za-z0-9-]+\.ts\.net|/(opt|srv|workspace)/[A-Za-z0-9._-]+|_handoffs?/'
-ALLOW='^([0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$|^noreply@(anthropic|github)\.com$|^/home/web_user$|^/opt/homebrew$'
+ALLOW='^([0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$|^noreply@(anthropic|github)\.com$|^support@github\.com$|^/home/web_user$|^/opt/homebrew$'
 
 EXTRA="${PRIVATE_PATTERNS:-}"
 if [ -z "$EXTRA" ] && [ -f private/patterns.txt ]; then
