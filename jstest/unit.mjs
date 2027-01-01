@@ -72,6 +72,7 @@ const repair = (impl, boldText, kids, name) => {
 eq("mover: ja→en, English words move in, by the Japanese word count", repair(U, "大雨", ["Tokyo had ", { id: 0, kids: [] }, "heavy rain today."]), { bold: "heavy rain", same: true });
 eq("mover: en→ja, word segments after the tag move in", repair(U, "heavy rain", ["東京で", { id: 0, kids: [] }, "大雨が降りました。"]), { bold: "大雨が降り", same: true }); // n = 2 words + 1
 eq("mover: en→zh, segments before the tag when only punctuation follows", repair(U, "the library", ["今天开放了北京市图书馆", { id: 0, kids: [] }, "。"]), { bold: "北京市图书馆", same: true });
+eq("mover: en→ja, text starting with Latin letters and digits takes the segment path", repair(U, "the new phone", ["", { id: 0, kids: [] }, "iPhone15が発売されました。"]), { bold: "iPhone15が発売さ", same: true }); // n = 3 + 1 segments
 eq("mover: en→ja with a space after the tag", repair(U, "rain", ["東京で", { id: 0, kids: [] }, " 大雨が降りました。"]).same, true);
 eq("mover: without Intl.Segmenter nothing moves in unspaced text", repair(N, "heavy rain", ["東京で", { id: 0, kids: [] }, "大雨が降りました。"]), { bold: "", same: true });
 eq("mover: ko, spaced words move in", repair(U, "폭우", ["서울에 ", { id: 0, kids: [] }, "폭우가 내렸습니다."]), { bold: "폭우가 내렸습니다", same: true }); // n = 1 + 1, as for Danish

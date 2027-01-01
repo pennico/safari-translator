@@ -62,7 +62,7 @@ Things to know:
   the real model (about 180 MB of models in `.models` the first time).
 - Memory in WebKit: `engine.html` and `engine-rotate.html` start `fixtures/heap-worker.js` (served as
   `/ext/engine/test-heap-worker.js`: worker.js plus a `heap` method), so `webkit-engine.mjs` reports
-  `HEAP8.buffer.byteLength` after each call and checks the 4-model rotation at ≤ 400 MB and ≤ 2 models, in WebKit
+  `HEAP8.buffer.byteLength` after each call and checks the 4-model rotation at ≤ 400 MB and ≤ 2 models per WASM instance, in WebKit
   and Chromium. The extension never loads that file.
 - The model list's content signature: `test-signature.mjs` (Node, no browser) checks `engine/signature.js` against
   Mozilla's real list, signature and chain captured in `jstest/fixtures/signature/` (verified at the capture time,

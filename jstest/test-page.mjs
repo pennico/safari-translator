@@ -187,7 +187,8 @@ try {
       await translate(b.sw, t, from, "en");
       const s3 = await waitState(b.sw, t, "translated").catch((e) => ({ state: e.message, stats: {} }));
       const got = await pg.evaluate(() => ({ body: document.body.textContent, a: document.getElementById("mixa").textContent,
-        b: document.getElementById("mixb").textContent, bIn: document.getElementById("mixb").parentNode.id, lead: document.getElementById("lead").getAttribute("dir") }));
+        b: document.getElementById("mixb").textContent, bIn: document.getElementById("mixb").parentNode.id, lead: document.getElementById("lead").getAttribute("dir"),
+        kp: document.getElementById("kpb") && document.getElementById("kpb").textContent }));
       const calls = await b.sw.evaluate(() => self.__cjkCalls);
       const whole = norm(got.body) === norm(orig.body);
       if (mode === "echo") {
@@ -203,6 +204,7 @@ try {
           check(results, `${from}: word stats count segments (1.2-3 characters per word)`, total / st3.words >= 1.2 && total / st3.words <= 3,
             `${st3.words} words for ${total} characters, visible ${st3.visibleWords}`);
         }
+        if (from === "ko") check(results, "ko: a bold right before a particle (<b>서울시</b>는) keeps its text", got.kp === "서울시", String(got.kp));
         if (from === "ar" || from === "he") check(results, `${from}: RTL source: translated blocks get dir=auto`, got.lead === "auto", String(got.lead));
       } else {
         check(results, `${from}: emptied bold gets its words back, no text dropped or doubled`, s3.state === "translated" && whole && got.b.length > 0 && got.bIn === "mix"

@@ -18,17 +18,18 @@ Page
   - Text without spaces (Chinese, Japanese) is counted in words by the browser's word segmenter (about two
     characters per word where it has none). Before, a whole paragraph counted as one word: the first screen could go
     to the engine as the whole page in one call (slow first screen), and the word counts were far too low.
-  - Bold, links and other formatting between Chinese or Japanese characters keep their formatting. Before, an
-    element with a letter on both sides was taken as part of one word and its formatting was emptied.
+  - Bold, links and other formatting between Chinese or Japanese characters, or before a Korean particle
+    ("<b>서울시</b>는"), keep their formatting. Before, an element with a letter on both sides was taken as part of
+    one word and its formatting was emptied.
   - When the engine empties a bold or similar element, the words moved back into it are word segments in Chinese
     or Japanese text (nothing moves where the browser has no segmenter); text is never dropped or doubled.
   - Blocks translated out of a right-to-left page (Arabic, Hebrew → English) get `dir="auto"`, so the English reads
     left to right with its full stop at the end; Show original removes it.
-- No space is put back between a link and the punctuation after it ("events , and").
+- No space is put back between a link and the punctuation after it ("events , and", also full-width 、。).
 
 Tests
 - The WebKit engine test reports the WASM heap after each call and runs the 4-model rotation with the same bound
-  as Chromium (at most 2 models, at most 400 MB; measured 289 MB).
+  as Chromium (at most 2 models and 400 MB per WASM instance; measured 289 MB).
 
 ## 0.3.0 — 2026-11-28
 A review of 0.2.0 found bugs in memory use, restoring pages and messages, and gaps in the tests; this release fixes them.

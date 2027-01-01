@@ -380,6 +380,7 @@ try {
   const SCRIPTS = [["cjk-ja.html", "ja", /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu], ["cjk-zh.html", "zh-Hans", /\p{Script=Han}/gu],
     ["cjk-ko.html", "ko", /\p{Script=Hangul}/gu], ["rtl-ar.html", "ar", /\p{Script=Arabic}/gu], ["rtl-he.html", "he", /\p{Script=Hebrew}/gu]];
   for (const [file, from, re] of SCRIPTS) {
+    const has = new RegExp(re.source, "u"); // .test without the g flag's lastIndex
     const got = await sw((f) => engineHost.call("download", { from: f, to: "en" }).then(() => "ok", (e) => e.message), from);
     const pgX = await b.context.newPage();
     await pgX.goto(srv.url + file);
@@ -391,9 +392,8 @@ try {
       body: document.body.textContent, bIn: document.getElementById("mixb").parentNode.id, mix: document.getElementById("mix").textContent }));
     const left = (r.body.match(re) || []).length, had = (before.match(re) || []).length;
     check(results, `${from}→en: real engine: page translated, link and bold keep English text, < 3% of the source letters left`,
-      got === "ok" && stX.state === "translated" && /[a-z]{3}/i.test(r.h) && !re.test(r.h) && /[a-z]/i.test(r.a) && /[a-z]/i.test(r.b) && r.bIn === "mix" && left / had < 0.03,
+      got === "ok" && stX.state === "translated" && /[a-z]{3}/i.test(r.h) && !has.test(r.h) && /[a-z]/i.test(r.a) && /[a-z]/i.test(r.b) && r.bIn === "mix" && left / had < 0.03,
       `${got}; ${stX.state}; ${stX.stats.batches} batches, ${stX.stats.fallbacks} fallbacks; ${left}/${had} left; h "${r.h.trim()}" | mix "${r.mix.trim().slice(0, 160)}" [a "${r.a}", b "${r.b}"]`);
-    re.lastIndex = 0;
     await pgX.close();
   }
 } catch (e) {

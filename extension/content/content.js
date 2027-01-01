@@ -29,6 +29,7 @@
   // Hebrew put spaces between words and take the normal path.
   const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u30fc]/u;
   const UNSPACED_G = new RegExp(UNSPACED.source, "gu");
+  const HANGUL = /\p{Script=Hangul}/u;
   const SEGMENTER = typeof Intl === "object" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
   const CHARS_PER_WORD = 2; // without Intl.Segmenter: about two Chinese or Japanese characters per word
   const firstCh = (s) => (/^./su.exec(s) || [""])[0];
@@ -205,8 +206,9 @@
     if (!t.trim()) return false;
     const prev = list[i - 1], next = list[i + 1];
     // Between two letters of an unspaced script (Chinese, Japanese) a tag is not inside a word: there are no spaces
-    // to tell, so it stays a normal inline element and keeps its formatting.
-    const spaced = (a, b) => !UNSPACED.test(a) && !UNSPACED.test(b);
+    // to tell, so it stays a normal inline element and keeps its formatting. Korean particles attach to the word
+    // before them ("<b>서울시</b>는"): the tag sits at the end of the noun, not inside it, so Hangul counts as a boundary.
+    const spaced = (a, b) => !UNSPACED.test(a) && !UNSPACED.test(b) && !HANGUL.test(a) && !HANGUL.test(b);
     return (!!next && next.nodeType === TEXT && ENDS_LETTER.test(t) && STARTS_LETTER.test(next.nodeValue) && spaced(lastCh(t), firstCh(next.nodeValue)))
       || (!!prev && prev.nodeType === TEXT && ENDS_LETTER.test(prev.nodeValue) && STARTS_LETTER.test(t) && spaced(lastCh(prev.nodeValue), firstCh(t)));
   }
@@ -490,7 +492,8 @@
       if (typeof next === "string" && WORD.test(next.trimStart()) && LETTER.test(next)) {
         const ws = /^\s*/.exec(next)[0];
         let rest = next.slice(ws.length), take = "";
-        if (UNSPACED.test(firstCh(rest))) { take = segWords(rest, n, false); rest = rest.slice(take.length); }
+        // Unspaced when the first run before a space has Chinese or Japanese in it ("大雨が…", also "iPhone15が…").
+        if (UNSPACED.test(rest.split(/\s/, 1)[0])) { take = segWords(rest, n, false); rest = rest.slice(take.length); }
         else for (let w = 0; w < n; w++) {
           const m = WORD.exec(rest);
           if (!m) break;
@@ -505,7 +508,7 @@
       } else if (typeof prev === "string" && LETTER.test(prev)) {
         const trail = /\s*$/.exec(prev)[0], body = prev.slice(0, prev.length - trail.length);
         let m;
-        if (UNSPACED.test(lastCh(body))) {
+        if (UNSPACED.test(body.split(/\s/).pop())) {
           const take = segWords(body, n, true);
           m = take ? Object.assign([take + trail, take, trail], { index: body.length - take.length }) : null;
         } else m = new RegExp(`(${WORD.source.slice(1)}(?:\\s+${WORD.source.slice(1)}){0,${n - 1}})(\\s*)$`, "u").exec(prev);
@@ -547,7 +550,7 @@
   // leading/trailing space where it touches an element, so words don't run into links, code or images.
   function keepEdges(orig, text, afterEl, beforeEl) {
     if (!text.trim()) return text;
-    if (afterEl && /^\s/.test(orig) && !/^\s/.test(text) && !/^[,.;:!?)\]…]/u.test(text)) text = " " + text; // not "link , and"
+    if (afterEl && /^\s/.test(orig) && !/^\s/.test(text) && !/^[,.;:!?)\]…、。，．！？：；」』”’）]/u.test(text)) text = " " + text; // not "link , and"
     if (beforeEl && /\s$/.test(orig) && !/\s$/.test(text)) text += " ";
     return text;
   }

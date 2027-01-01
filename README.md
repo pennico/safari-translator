@@ -43,7 +43,7 @@ Mozilla's model list (Firefox's Remote Settings collection `translations-models-
 - Chinese, Japanese and Korean into English (Mozilla's "base" models, about 45 MB each) and Arabic and Hebrew into
   English are tested with whole pages. Chinese and Japanese text has no spaces, so words are counted with the
   browser's word segmenter (batch sizes, the stats in the popup); pages in Arabic or Hebrew keep their layout and
-  the translated blocks are set to read left to right.
+  the translated blocks get `dir="auto"`, so English in them reads left to right.
 - Some languages have Mozilla's smallest ("tiny") models, Danish among them: fast and understandable, but rougher
   than a big cloud service. When Mozilla ships a newer model, the Languages page offers it as an Update; until you
   take it, the model on the Mac keeps being used, also offline.
