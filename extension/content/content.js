@@ -11,7 +11,7 @@
  *     moved when the translation reorders them and none of them holds state). Event listeners, framework
  *     references, iframes and videos are untouched.
  *  4. Every change is recorded, so "Show original" puts back the exact text nodes, values and order (and <html lang>,
- *     dir="auto" for right-to-left targets). A reorder the page has since changed is left as the page has it.
+ *     dir="auto" for right-to-left targets and sources). A reorder the page has since changed is left as the page has it.
  *  5. A MutationObserver translates text and attributes the page adds or changes later (infinite scroll,
  *     single-page apps); a page that keeps putting its own text back is left alone after a few rounds.
  *  6. One item the engine fails on fails only itself; a background that stopped is retried once.
@@ -24,6 +24,15 @@
   const IS_TOP = (() => { try { return window.top === window; } catch { return false; } })();
   const TEXT = 3, ELEM = 1, COMMENT = 8;
   const LETTER = /\p{L}/u;
+  // Scripts written without spaces between words (Chinese, Japanese, Thai, Lao, Khmer, Burmese): word counts and the
+  // emptied-tag mover go by word segments there (Intl.Segmenter), not by runs between spaces. Korean, Arabic and
+  // Hebrew put spaces between words and take the normal path.
+  const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u30fc]/u;
+  const UNSPACED_G = new RegExp(UNSPACED.source, "gu");
+  const SEGMENTER = typeof Intl === "object" && typeof Intl.Segmenter === "function" ? new Intl.Segmenter(undefined, { granularity: "word" }) : null;
+  const CHARS_PER_WORD = 2; // without Intl.Segmenter: about two Chinese or Japanese characters per word
+  const firstCh = (s) => (/^./su.exec(s) || [""])[0];
+  const lastCh = (s) => (/.$/su.exec(s) || [""])[0];
   const WS = /[ \t\n\r\f]+/g; // HTML whitespace; keeps U+00A0
   const ATTRS = ["title", "alt", "placeholder", "aria-label"];
 
@@ -54,7 +63,7 @@
   // doing it is left alone after MAX_RETRIES, so we don't loop with it. Reset on every start and restore.
   let retries = new WeakMap();
   const MAX_RETRIES = 5;
-  let dirDone = new WeakSet(); // block parents we gave dir="auto" (RTL targets)
+  let dirDone = new WeakSet(); // block parents we gave dir="auto" (RTL targets or sources)
 
   /* ---------------- classification ---------------- */
   let kinds = new WeakMap(); // reset for each pass (styles and DOM change)
@@ -195,8 +204,11 @@
     const t = n.textContent;
     if (!t.trim()) return false;
     const prev = list[i - 1], next = list[i + 1];
-    return (!!next && next.nodeType === TEXT && ENDS_LETTER.test(t) && STARTS_LETTER.test(next.nodeValue))
-      || (!!prev && prev.nodeType === TEXT && ENDS_LETTER.test(prev.nodeValue) && STARTS_LETTER.test(t));
+    // Between two letters of an unspaced script (Chinese, Japanese) a tag is not inside a word: there are no spaces
+    // to tell, so it stays a normal inline element and keeps its formatting.
+    const spaced = (a, b) => !UNSPACED.test(a) && !UNSPACED.test(b);
+    return (!!next && next.nodeType === TEXT && ENDS_LETTER.test(t) && STARTS_LETTER.test(next.nodeValue) && spaced(lastCh(t), firstCh(next.nodeValue)))
+      || (!!prev && prev.nodeType === TEXT && ENDS_LETTER.test(prev.nodeValue) && STARTS_LETTER.test(t) && spaced(lastCh(prev.nodeValue), firstCh(t)));
   }
 
   function prepareUnit(job) {
@@ -478,7 +490,8 @@
       if (typeof next === "string" && WORD.test(next.trimStart()) && LETTER.test(next)) {
         const ws = /^\s*/.exec(next)[0];
         let rest = next.slice(ws.length), take = "";
-        for (let w = 0; w < n; w++) {
+        if (UNSPACED.test(firstCh(rest))) { take = segWords(rest, n, false); rest = rest.slice(take.length); }
+        else for (let w = 0; w < n; w++) {
           const m = WORD.exec(rest);
           if (!m) break;
           take += m[0]; rest = rest.slice(m[0].length);
@@ -490,13 +503,33 @@
         kids[i + 1] = rest;
         if (ws) { if (typeof prev === "string") kids[i - 1] = prev + ws; else { kids.splice(i, 0, ws); i++; } }
       } else if (typeof prev === "string" && LETTER.test(prev)) {
-        const m = new RegExp(`(${WORD.source.slice(1)}(?:\\s+${WORD.source.slice(1)}){0,${n - 1}})(\\s*)$`, "u").exec(prev);
+        const trail = /\s*$/.exec(prev)[0], body = prev.slice(0, prev.length - trail.length);
+        let m;
+        if (UNSPACED.test(lastCh(body))) {
+          const take = segWords(body, n, true);
+          m = take ? Object.assign([take + trail, take, trail], { index: body.length - take.length }) : null;
+        } else m = new RegExp(`(${WORD.source.slice(1)}(?:\\s+${WORD.source.slice(1)}){0,${n - 1}})(\\s*)$`, "u").exec(prev);
         if (!m || !LETTER.test(m[1])) continue;
         k.kids = [m[1]];
         kids[i - 1] = prev.slice(0, m.index);
         if (m[2]) { if (typeof next === "string") kids[i + 1] = m[2] + next; else kids.splice(i + 1, 0, m[2]); }
       }
     }
+  }
+
+  /** Up to n word segments at the start (or the end) of unspaced text, stopping at punctuation or a space; always a
+   *  slice of s, so moving it neither drops nor repeats text. Without Intl.Segmenter: "" (nothing moves; a link or
+   *  button left empty then falls back to text-node translation, plain formatting stays empty). */
+  function segWords(s, n, fromEnd) {
+    if (!SEGMENTER) return "";
+    const segs = Array.from(SEGMENTER.segment(s), (g) => g);
+    if (fromEnd) segs.reverse();
+    let len = 0, count = 0;
+    for (const g of segs) {
+      if (!g.isWordLike || count >= n) break;
+      len += g.segment.length; count++;
+    }
+    return fromEnd ? s.slice(s.length - len) : s.slice(0, len);
   }
 
   // Per-text-node translation capitalises every piece ("Read <a>The whole article</a>"): keep the source's lower case.
@@ -514,7 +547,7 @@
   // leading/trailing space where it touches an element, so words don't run into links, code or images.
   function keepEdges(orig, text, afterEl, beforeEl) {
     if (!text.trim()) return text;
-    if (afterEl && /^\s/.test(orig) && !/^\s/.test(text)) text = " " + text;
+    if (afterEl && /^\s/.test(orig) && !/^\s/.test(text) && !/^[,.;:!?)\]…]/u.test(text)) text = " " + text; // not "link , and"
     if (beforeEl && /\s$/.test(orig) && !/\s$/.test(text)) text += " ";
     return text;
   }
@@ -557,7 +590,9 @@
 
   /* ---------------- language and direction of the translated page ---------------- */
   // Right-to-left targets get dir="auto" on each translated block (not dir=rtl on <html>, which would flip the
-  // site's layout); every frame marks its own root with lang=<target> so screen readers switch voice.
+  // site's layout), and so do blocks translated out of a right-to-left page (Arabic → English), so the English
+  // reads left to right with its full stop at the end; every frame marks its own root with lang=<target> so screen
+  // readers switch voice.
   const RTL = new Set(["ar", "fa", "he", "ur", "ps", "yi", "dv", "ckb", "sd", "ug"]);
 
   function setRootLang() {
@@ -571,7 +606,7 @@
   }
 
   function setDir(job) {
-    if (!RTL.has(S.to)) return;
+    if (!RTL.has(S.to) && !RTL.has(S.from)) return;
     const P = job.parent;
     if (!P || P === document.body || P === document.documentElement || P.hasAttribute("dir") || dirDone.has(P)) return;
     dirDone.add(P);
@@ -607,7 +642,15 @@
   }
 
   /* ---------------- scheduling ---------------- */
-  function words(s) { return (s.match(/\S+/g) || []).length; }
+  // Words in a text, for batch sizes and stats. Spaced scripts: runs between spaces. Text with Chinese or Japanese:
+  // word segments (Intl.Segmenter, tags left out), else about CHARS_PER_WORD characters per word, so a paragraph
+  // without spaces is not one "word" and the first batch stays near its ~350-word target.
+  function words(s) {
+    if (!UNSPACED.test(s)) return (s.match(/\S+/g) || []).length;
+    const t = s.replace(/<[^>]*>/g, " ");
+    if (SEGMENTER) { let n = 0; for (const g of SEGMENTER.segment(t)) if (g.isWordLike) n++; return n; }
+    return Math.ceil((t.match(UNSPACED_G) || []).length / CHARS_PER_WORD) + (t.replace(UNSPACED_G, " ").match(/[\p{L}\p{N}]+/gu) || []).length;
+  }
 
   function prioritise(jobs) {
     const vh = innerHeight || 800, vw = innerWidth || 1200;

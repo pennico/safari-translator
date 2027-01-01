@@ -40,6 +40,10 @@ Mozilla's model list (Firefox's Remote Settings collection `translations-models-
 - 59 languages → English and 57 English → languages, Danish both ways among them.
 - Every model goes to or from English. Any other pair goes **through English**: Danish → Italian is
   Danish → English → Italian, with both models downloaded on first use.
+- Chinese, Japanese and Korean into English (Mozilla's "base" models, about 45 MB each) and Arabic and Hebrew into
+  English are tested with whole pages. Chinese and Japanese text has no spaces, so words are counted with the
+  browser's word segmenter (batch sizes, the stats in the popup); pages in Arabic or Hebrew keep their layout and
+  the translated blocks are set to read left to right.
 - Some languages have Mozilla's smallest ("tiny") models, Danish among them: fast and understandable, but rougher
   than a big cloud service. When Mozilla ships a newer model, the Languages page offers it as an Update; until you
   take it, the model on the Mac keeps being used, also offline.
@@ -112,7 +116,7 @@ page (content/content.js)  ── messages / port ──>  background (backgroun
   If the elements come back in the same order only the text nodes change; in another order the same nodes are moved
   (never iframes, media, form fields or custom elements), and Show original moves them back only while the page
   hasn't rearranged them itself. If the engine empties a bold, italic or similar element, the words next to it are
-  moved back in; when that isn't possible the formatting stays empty and the word stands just outside it, so the
+  moved back in (in Chinese or Japanese text, by word segments); when that isn't possible the formatting stays empty and the word stands just outside it, so the
   sentence stays whole. Only an emptied link, button or label makes that unit go text node by text node.
 - **Background lifetime**: Safari unloads an idle extension background after 30 seconds even while a reply is
   pending, so long calls (downloading and loading a model) use a port with progress messages.

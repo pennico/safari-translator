@@ -56,7 +56,14 @@ Things to know:
   glib-networking …, about 500 MB) into `jstest/.libs`, and `webkit-run.sh` starts it with software EGL and only the
   GIO TLS module; it stops with an error naming what is missing. `./setup.sh --no-webkit` skips WebKit; then run the
   tests with `--no-webkit`.
-- Test pages are in `jstest/fixtures/` (Danish text written for the tests).
+- Test pages are in `jstest/fixtures/` (Danish text written for the tests; `cjk-ja`, `cjk-zh`, `cjk-ko`, `rtl-ar`,
+  `rtl-he` in those languages, also written for the tests). `test-page.mjs` runs the five with stubbed engine answers
+  (batch sizes, links and bold kept, an emptied bold refilled, restore exact); `test-engine.mjs` translates each with
+  the real model (about 180 MB of models in `.models` the first time).
+- Memory in WebKit: `engine.html` and `engine-rotate.html` start `fixtures/heap-worker.js` (served as
+  `/ext/engine/test-heap-worker.js`: worker.js plus a `heap` method), so `webkit-engine.mjs` reports
+  `HEAP8.buffer.byteLength` after each call and checks the 4-model rotation at ≤ 400 MB and ≤ 2 models, in WebKit
+  and Chromium. The extension never loads that file.
 - The model list's content signature: `test-signature.mjs` (Node, no browser) checks `engine/signature.js` against
   Mozilla's real list, signature and chain captured in `jstest/fixtures/signature/` (verified at the capture time,
   since the end-entity certificate expires after a few weeks), and against chains it builds at run time with fresh

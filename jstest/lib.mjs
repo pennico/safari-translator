@@ -19,7 +19,9 @@ export async function serveFixtures() {
     if (path.includes("..")) { res.writeHead(400); res.end(); return; }
     try {
       // /ext/… serves the extension folder (webkit-engine.mjs runs the engine Worker as a plain page)
-      const file = path.startsWith("ext/") ? join(EXT, path.slice(4)) : join(HERE, "fixtures", path || "index.html");
+      // /ext/engine/test-heap-worker.js is the test-only worker wrapper in fixtures/heap-worker.js (engine.html).
+      const file = path === "ext/engine/test-heap-worker.js" ? join(HERE, "fixtures", "heap-worker.js")
+        : path.startsWith("ext/") ? join(EXT, path.slice(4)) : join(HERE, "fixtures", path || "index.html");
       const body = await readFile(file);
       res.writeHead(200, { "content-type": TYPES[extname(path)] || "application/octet-stream" });
       res.end(body);
@@ -79,6 +81,11 @@ async function cdnFromCache(route) {
     cdnStats.fetched++;
   }
   await route.fulfill({ status: 200, body, headers: { "content-type": "application/octet-stream", "access-control-allow-origin": "*" } });
+}
+
+/** Model files for a plain browser context (webkit-engine.mjs's Chromium run) from jstest/.models, as launch() does. */
+export async function routeModels(ctx) {
+  await ctx.route("https://firefox-settings-attachments.cdn.mozilla.net/**", (route) => cdnFromCache(route));
 }
 
 /** The content-signature chain host sends no CORS header; the extension reads it through its host permission. A plain

@@ -1,12 +1,14 @@
 // The engine (Mozilla's WASM + Firefox's glue + our engine.js) in WebKit — Safari's engine family — and, for
-// comparison, Chromium, both as a plain page running engine/worker.js. Models are downloaded from Mozilla's CDN
+// comparison, Chromium, both as a plain page running engine/worker.js (through fixtures/heap-worker.js, which adds the
+// WASM heap size after each call), then the 4-model rotation (perf-1) with the heap bound (perf-3: <= 400 MB, <= 2
+// models in an instance), which the extension test checks in Chromium's service worker only. Models are downloaded from Mozilla's CDN
 // (WebKit sends a Safari user agent, which the CDN accepts; Chromium's is refused, so it gets the local cache).
 // usage: ./run.sh webkit-engine.mjs [--no-chromium]   Exit code 0 = all passed; results also in out/webkit-engine.json.
 // WebKit: Playwright's own build on macOS and on Linux with the libraries installed; webkit-run.sh on Linux without
 // root (libraries unpacked into .libs by setup.sh). See launchWebKit in lib.mjs.
 import { chromium } from "playwright";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { serveFixtures, launchWebKit, routeChain, check, HERE, OUT } from "./lib.mjs";
+import { serveFixtures, launchWebKit, routeChain, routeModels, check, HERE, OUT } from "./lib.mjs";
 import { join } from "node:path";
 
 const srv = await serveFixtures();
@@ -24,14 +26,7 @@ for (const [name, launch] of hosts) {
     browser = await launch();
     const ctx = await browser.newContext();
     await routeChain(ctx); // a plain page has no host permission for the chain host (see lib.mjs)
-    if (name === "chromium") {
-      await ctx.route("https://firefox-settings-attachments.cdn.mozilla.net/**", async (route) => {
-        const url = new URL(route.request().url());
-        const body = await readFile(join(HERE, ".models", url.pathname.replace(/[^A-Za-z0-9._-]+/g, "_"))).catch(() => null);
-        if (body) await route.fulfill({ status: 200, body, headers: { "access-control-allow-origin": "*" } });
-        else await route.continue();
-      });
-    }
+    if (name === "chromium") await routeModels(ctx);
     const page = await ctx.newPage();
     page.on("console", (m) => { if (m.type() === "error") console.log(`${name} console:`, m.text()); });
     await page.goto(srv.url + "engine.html");
@@ -45,6 +40,19 @@ for (const [name, launch] of hosts) {
     check(results, `${name}: HTML mode keeps <span data-t> 0 and 1 with English text inside, the <kbd> kept`,
       spans.every((m) => m && m[1].trim() && !DANISH.test(m[1])) && /<kbd data-t="2">F5<\/kbd>/.test(r.html) && !/hele artiklen|vejret/.test(r.html), r.html);
     check(results, `${name}: speed measured`, r.wps > 0 && r.runsMs.length === 3, `${r.wps} words/s`);
+    const maxMB = Math.max(...r.heap.map((h) => h.mb));
+    console.log(`${name}: heap after each call (MB): ${r.heap.map((h) => `${h.after} ${h.mb}`).join(", ")}`);
+    check(results, `${name}: heap reported after each call, one model pair, <= 400 MB`, r.heap.length === 6 && r.heap.slice(1).every((h) => h.mb > 0 && h.models === 1) && maxMB <= 400,
+      `max ${maxMB} MB`);
+    const rpage = await ctx.newPage();
+    await rpage.goto(srv.url + "engine-rotate.html");
+    await rpage.evaluate(() => window.download());
+    const rot = await rpage.evaluate(() => window.runRotate());
+    runs[name].rotate = rot;
+    console.log(`${name}: rotation heap (MB) ${rot.heapMB.join(" ")}; ${rot.instances} instances`);
+    check(results, `${name}: perf-1: 4-model rotation, 40 calls, 0 errors`, rot.errors.length === 0, rot.errors.slice(0, 3).join(" | ") || rot.samples.join(" · "));
+    check(results, `${name}: perf-3: heap per instance bounded (<= 400 MB, <= 2 models)`, rot.maxHeapMB <= 400 && rot.maxModels <= 2 && rot.heapMB.length === 40,
+      `max ${rot.maxHeapMB} MB, ${rot.maxModels} models`);
   } catch (e) {
     runs[name] = { error: e.message };
     check(results, `${name}: engine ran`, false, e.message.split("\n")[0]);

@@ -3,7 +3,7 @@
 <body><p>Runs extension/engine/worker.js as a plain page (no extension APIs), as Safari's background page does. See test-engine.mjs.</p>
 <script>
 window.mk = () => {
-  const w = new Worker("/ext/engine/worker.js");
+  const w = new Worker("/ext/engine/test-heap-worker.js"); // worker.js + a "heap" method (fixtures/heap-worker.js)
   let seq = 0; const pending = new Map();
   const ready = new Promise((r) => w.addEventListener("message", ({ data }) => { if (data.ready) r(); }));
   w.onmessage = ({ data }) => { const p = pending.get(data.id); if (!p || data.progress) return; pending.delete(data.id); data.error ? p.reject(new Error(data.error)) : p.resolve(data.result); };
@@ -35,16 +35,22 @@ window.runRace = async () => {
   }
   return { errors: out };
 };
-// 40 sequential calls over 4 models (the gate's perf-1 rotation).
+// 40 sequential calls over 4 models (the gate's perf-1 rotation), with the WASM heap and the loaded models after each
+// call (perf-3: at most 2 models in an instance, heap <= 400 MB).
 window.runRotate = async () => {
   const x = mk(); await x.ready;
-  const errors = [], samples = [];
+  const errors = [], samples = [], heapMB = [];
+  let maxModels = 0;
   for (let i = 0; i < 40; i++) {
     const [f, t] = JOBS[i % 4];
     try { const r = await x.call("translate", { from: f, to: t, items: [{ text: T[f], html: false }] }); if (i < 4) samples.push(`${f}-${t}: ${r.texts[0].slice(0, 60)}`); }
     catch (e) { errors.push(`${i}:${f}-${t} ${e.message}`); }
+    const h = await x.call("heap", {});
+    heapMB.push(Math.round(h.bytes / 1048576));
+    maxModels = Math.max(maxModels, h.models);
   }
+  const h = await x.call("heap", {});
   x.w.terminate();
-  return { errors, samples };
+  return { errors, samples, heapMB, maxHeapMB: Math.max(...heapMB), maxModels, instances: h.instances };
 };
 </script></body></html>

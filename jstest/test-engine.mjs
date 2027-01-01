@@ -374,6 +374,28 @@ try {
     { text: "Det regner\u0000 i <b data-t=\"0\">Aarhus</b>\u0007 i dag.", html: true }, { text: "God morgen.", html: false }] })
     .then((r) => r.texts.join(" | "), (e) => "ERR " + e.message));
   check(results, "sec-4: C0 controls stripped before the engine", !nul.startsWith("ERR") && /Aarhus/.test(nul), nul);
+
+  /* C965: one real engine run per unspaced or right-to-left source script, the whole page into English (Mozilla's
+     desktop v3 models: ja, zh-Hans and ko "base" ~45 MB each, ar ~25 MB, he ~15 MB, through the test cache). */
+  const SCRIPTS = [["cjk-ja.html", "ja", /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu], ["cjk-zh.html", "zh-Hans", /\p{Script=Han}/gu],
+    ["cjk-ko.html", "ko", /\p{Script=Hangul}/gu], ["rtl-ar.html", "ar", /\p{Script=Arabic}/gu], ["rtl-he.html", "he", /\p{Script=Hebrew}/gu]];
+  for (const [file, from, re] of SCRIPTS) {
+    const got = await sw((f) => engineHost.call("download", { from: f, to: "en" }).then(() => "ok", (e) => e.message), from);
+    const pgX = await b.context.newPage();
+    await pgX.goto(srv.url + file);
+    const tX = await tabIdOf(b.sw, pgX);
+    const before = await pgX.evaluate(() => document.body.textContent);
+    await translate(b.sw, tX, from, "en");
+    const stX = await waitState(b.sw, tX, "translated", 180000).catch((e) => ({ state: e.message, stats: {} }));
+    const r = await pgX.evaluate(() => ({ h: document.getElementById("h").textContent, a: document.getElementById("mixa").textContent, b: document.getElementById("mixb").textContent,
+      body: document.body.textContent, bIn: document.getElementById("mixb").parentNode.id, mix: document.getElementById("mix").textContent }));
+    const left = (r.body.match(re) || []).length, had = (before.match(re) || []).length;
+    check(results, `${from}→en: real engine: page translated, link and bold keep English text, < 3% of the source letters left`,
+      got === "ok" && stX.state === "translated" && /[a-z]{3}/i.test(r.h) && !re.test(r.h) && /[a-z]/i.test(r.a) && /[a-z]/i.test(r.b) && r.bIn === "mix" && left / had < 0.03,
+      `${got}; ${stX.state}; ${stX.stats.batches} batches, ${stX.stats.fallbacks} fallbacks; ${left}/${had} left; h "${r.h.trim()}" | mix "${r.mix.trim().slice(0, 160)}" [a "${r.a}", b "${r.b}"]`);
+    re.lastIndex = 0;
+    await pgX.close();
+  }
 } catch (e) {
   check(results, "test run", false, e.stack);
 } finally {
@@ -390,8 +412,7 @@ if (!process.argv.includes("--no-webkit")) {
     const page = await wctx.newPage();
     await page.goto(srv.url + "engine-rotate.html");
     await page.evaluate(() => window.download());
-    const rot = await page.evaluate(() => window.runRotate());
-    check(results, "perf-1: 4-model rotation, 40 calls, 0 errors (WebKit, Worker host)", rot.errors.length === 0, rot.errors.slice(0, 3).join(" | ") || rot.samples.join(" · "));
+    // The 4-model rotation with heap numbers (perf-1/perf-3) in WebKit is in webkit-engine.mjs.
     const race = await page.evaluate(() => window.runRace());
     check(results, "perf-2: concurrent pivot + model loads (WebKit)", race.errors.length === 0, race.errors.slice(0, 3).join(" | ") || "0 errors");
   } catch (e) {

@@ -39,7 +39,45 @@ eq("merge: split tag around another element is unwrapped", parseOut('<span data-
   { kids: [{ id: 0, kids: ["a"] }, " ", { id: 1, kids: ["b"] }, " c"] });
 eq("edges: space after an element kept", keepEdges(" i appen", "in the app", true, false), " in the app");
 eq("edges: space before an element kept", keepEdges("Læs ", "Read", false, true), "Read ");
+eq("edges: no space added before punctuation after an element", keepEdges(" 기간 동안", ", and the city", true, false), ", and the city");
 eq("edges: nothing added at the start of a block", keepEdges("Hej ", "Hello", false, false), "Hello");
+
+// Unspaced scripts (C965): word counts and the emptied-tag mover. Constants come from content.js by name.
+const constLine = (name) => { const m = new RegExp(`^  const ${name} = .*$`, "m").exec(src); if (!m) throw new Error(`no const ${name}`); return m[0]; };
+const CONSTS = ["LETTER", "UNSPACED", "UNSPACED_G", "SEGMENTER", "CHARS_PER_WORD", "firstCh", "lastCh", "INTERACTIVE", "hasWords", "WORD"].map(constLine).join("\n");
+const mk = (noSeg) => new Function(`${CONSTS.replace(/const SEGMENTER = .*/, noSeg ? "const SEGMENTER = null;" : "$&")}
+${grab("words")}\n${grab("segWords")}\n${grab("repairEmptied")}\nreturn { words, segWords, repairEmptied, SEGMENTER };`)();
+const U = mk(false), N = mk(true);
+const JA = "東京都で大雨が降りました。気象庁は今夜も強い雨に注意するよう呼びかけています。";
+const ZH = "北京市图书馆今天正式开放，市民可以免费借阅。";
+const cjk = (t) => (t.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu) || []).length;
+eq("words: spaced scripts unchanged", [U.words("The weather is fine today."), U.words("서울에서 폭우가 내렸습니다."), U.words("الطقس جميل اليوم"), U.words("מזג האוויר נאה היום")], [5, 3, 3, 4]);
+const wj = U.words(JA), wz = U.words(ZH);
+eq("words: Japanese/Chinese by segments, 1.2-3 characters per word (was 1-2 'words')",
+  [cjk(JA) / wj >= 1.2 && cjk(JA) / wj <= 3, cjk(ZH) / wz >= 1.2 && cjk(ZH) / wz <= 3, wj > 10, wz > 8], [true, true, true, true]);
+eq("words: tags of HTML mode not counted", U.words('東京都で<span data-t="0">大雨</span>が降りました。'), U.words("東京都で大雨が降りました。"));
+eq("words: without Intl.Segmenter, two characters per word (+ other words)", [N.words("東京都で大雨"), N.words("Safari で大雨"), N.words("one two")], [3, 3, 2]);
+eq("segWords: head and tail stop at punctuation, always a slice", [U.segWords("大雨が降りました。明日", 2, false), U.segWords("東京都で大雨", 2, true), U.segWords("。東京", 2, false), N.segWords("大雨", 2, false)],
+  ["大雨が", "で大雨", "", ""]);
+// repairEmptied on a parsed tree: the bold <b id=0> came back empty.
+const node = (text, name = "b") => ({ textContent: text, localName: name, querySelector: () => null });
+const flat = (kids) => kids.map((k) => (typeof k === "string" ? k : flat(k.kids))).join("");
+const repair = (impl, boldText, kids, name) => {
+  const n0 = node(boldText, name);
+  const job = { ids: [n0], kindOf: new Map([[n0, "inline"]]) };
+  const before = flat(kids);
+  impl.repairEmptied(job, kids);
+  return { bold: kids.find((k) => typeof k !== "string").kids.join(""), same: flat(kids) === before };
+};
+eq("mover: ja→en, English words move in, by the Japanese word count", repair(U, "大雨", ["Tokyo had ", { id: 0, kids: [] }, "heavy rain today."]), { bold: "heavy rain", same: true });
+eq("mover: en→ja, word segments after the tag move in", repair(U, "heavy rain", ["東京で", { id: 0, kids: [] }, "大雨が降りました。"]), { bold: "大雨が降り", same: true }); // n = 2 words + 1
+eq("mover: en→zh, segments before the tag when only punctuation follows", repair(U, "the library", ["今天开放了北京市图书馆", { id: 0, kids: [] }, "。"]), { bold: "北京市图书馆", same: true });
+eq("mover: en→ja with a space after the tag", repair(U, "rain", ["東京で", { id: 0, kids: [] }, " 大雨が降りました。"]).same, true);
+eq("mover: without Intl.Segmenter nothing moves in unspaced text", repair(N, "heavy rain", ["東京で", { id: 0, kids: [] }, "大雨が降りました。"]), { bold: "", same: true });
+eq("mover: ko, spaced words move in", repair(U, "폭우", ["서울에 ", { id: 0, kids: [] }, "폭우가 내렸습니다."]), { bold: "폭우가 내렸습니다", same: true }); // n = 1 + 1, as for Danish
+eq("mover: ar/he, spaced words move in", [repair(U, "المطر", ["هطل ", { id: 0, kids: [] }, "المطر الغزير اليوم."]), repair(U, "גשם", ["ירד ", { id: 0, kids: [] }, "גשם כבד היום."])],
+  [{ bold: "المطر الغزير", same: true }, { bold: "גשם כבד", same: true }]);
+eq("mover: a link is never filled (left to the fallback)", repair(U, "大雨", ["東京で", { id: 0, kids: [] }, "大雨が降りました。"], "a"), { bold: "", same: true });
 
 const { compareVersions, recordAllowed } = require("../extension/engine/engine.js");
 eq("versions: 3.0a1 < 3.0 < 3.1", ["3.1", "3.0", "3.0a1"].sort(compareVersions), ["3.0a1", "3.0", "3.1"]);

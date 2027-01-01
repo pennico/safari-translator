@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>engine harness</title></head>
 <body>
-<p>Runs extension/engine/worker.js as a plain page (no extension APIs), for WebKit and Chromium. See webkit-engine.mjs.</p>
+<p>Runs extension/engine/worker.js as a plain page (no extension APIs), for WebKit and Chromium. See webkit-engine.mjs.
+The worker is fixtures/heap-worker.js (worker.js plus a "heap" method), so every call also reports the WASM heap.</p>
 <script>
 window.runEngine = async (texts) => {
-  const w = new Worker("/ext/engine/worker.js");
+  const w = new Worker("/ext/engine/test-heap-worker.js");
   let seq = 0;
   const pending = new Map();
   const t0 = performance.now();
@@ -18,13 +19,17 @@ window.runEngine = async (texts) => {
   };
   const call = (method, args) => new Promise((resolve, reject) => { const id = ++seq; pending.set(id, { resolve, reject }); w.postMessage({ id, method, args }); });
   await ready;
-  const out = { readyMs: Math.round(readyAt) };
+  const out = { readyMs: Math.round(readyAt), heap: [] };
+  // HEAP8.buffer.byteLength (MB) and the models loaded, after each call.
+  const heap = async (after) => { const h = await call("heap", {}); out.heap.push({ after, mb: Math.round(h.bytes / 1048576), models: h.models }); };
   let t = performance.now();
   out.detect = await call("detect", { text: texts[0] });
   out.detectMs = Math.round(performance.now() - t);
+  await heap("detect");
   t = performance.now();
   await call("prepare", { from: "da", to: "en" });
   out.prepareMs = Math.round(performance.now() - t);
+  await heap("prepare");
   const words = texts.join(" ").split(/\s+/).length;
   const runs = [];
   for (let i = 0; i < 3; i++) {
@@ -32,9 +37,11 @@ window.runEngine = async (texts) => {
     const r = await call("translate", { from: "da", to: "en", items: texts.map((x) => ({ text: x, html: false })) });
     runs.push(Math.round(performance.now() - t));
     out.sample = r.texts[0];
+    await heap(`translate ${i + 1}`);
   }
   const h = await call("translate", { from: "da", to: "en", items: [{ text: 'Læs <span data-t="0">hele artiklen</span> om <span data-t="1">vejret</span> i dag, tryk <kbd data-t="2">F5</kbd>.', html: true }] });
   out.html = h.texts[0];
+  await heap("translate html");
   out.words = words;
   out.runsMs = runs;
   out.wps = Math.round(words / (Math.min(...runs) / 1000));

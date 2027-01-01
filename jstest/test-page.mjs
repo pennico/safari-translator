@@ -1,5 +1,6 @@
 // Page (content script) checks: reorder restore with page changes, live text, pages that put their text
-// back, editable attributes, drop cap, emptied bold, one failing unit, lang/dir, the hidden note, the bubble.
+// back, editable attributes, drop cap, emptied bold, one failing unit, lang/dir, the hidden note, the bubble,
+// Chinese/Japanese/Korean and Arabic/Hebrew source pages (batch sizes, links and bold kept, emptied bold refilled).
 // usage: ./run.sh test-page.mjs   (exit code 0 = all passed; results also in out/test-page-results.json)
 // Some engine answers are stubbed in the service worker (reorders, emptied tags, an engine error, an RTL target),
 // so the paths they exercise run every time; everything else is the real engine.
@@ -18,7 +19,22 @@ const stats = (page) => contentEval(page, "({ ...__stTranslatorDebug.state.stats
 try {
   await b.sw.evaluate(() => {
     const orig = engineHost.call.bind(engineHost);
+    // Sources ja, zh-Hans, ko, ar, he → en without models: echo the input (structure kept), or with __cjkMode
+    // "empty" also empty the last plain tag of each item ('<span data-t="1"></span>先着百名に…'), as the engine
+    // sometimes does. Every translate call's items are kept in __cjkCalls.
+    const emptyLast = (h) => {
+      const all = [...h.matchAll(/<span data-t="(\d+)">([^<]+)<\/span>/g)];
+      const m = all[all.length - 1];
+      return m ? h.slice(0, m.index) + `<span data-t="${m[1]}"></span>${m[2]}` + h.slice(m.index + m[0].length) : h;
+    };
     engineHost.call = async (method, args, onProgress) => {
+      if (args && ["ja", "zh-Hans", "ko", "ar", "he"].includes(args.from) && args.to === "en") {
+        if (method === "prepare") return {};
+        if (method === "translate") {
+          (self.__cjkCalls ||= []).push(args.items.map((i) => i.text));
+          return { texts: args.items.map((i) => (self.__cjkMode === "empty" && i.html ? emptyLast(i.text) : i.text)), ms: 0 };
+        }
+      }
       // A right-to-left target without downloading a model: echo the input (structure kept).
       if (args && args.to === "ar") {
         if (method === "prepare") return {};
@@ -155,6 +171,52 @@ try {
   const after2 = await domSnapshot(page);
   const back2 = await page.evaluate(() => [document.documentElement.getAttribute("lang"), document.querySelectorAll("[dir]").length]);
   check(results, "ux-2: lang and dir restored exactly", after2.nodes === clean2.nodes && back2[0] === "da" && back2[1] === 0, JSON.stringify(back2));
+
+  /* ---------- CJK and RTL source pages (stubbed engine, C965) ---------- */
+  const norm = (t) => t.replace(/\s+/g, " ").trim();
+  const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
+  for (const [file, from] of [["cjk-ja.html", "ja"], ["cjk-zh.html", "zh-Hans"], ["cjk-ko.html", "ko"], ["rtl-ar.html", "ar"], ["rtl-he.html", "he"]]) {
+    const pg = await b.context.newPage();
+    for (const mode of ["echo", "empty"]) {
+      await pg.goto(srv.url + file);
+      await pg.waitForTimeout(300);
+      const t = await tabIdOf(b.sw, pg);
+      const orig = await pg.evaluate(() => ({ body: document.body.textContent, a: document.getElementById("mixa").textContent, b: document.getElementById("mixb").textContent }));
+      const clean3 = await domSnapshot(pg);
+      await b.sw.evaluate((m) => { self.__cjkMode = m; self.__cjkCalls = []; }, mode);
+      await translate(b.sw, t, from, "en");
+      const s3 = await waitState(b.sw, t, "translated").catch((e) => ({ state: e.message, stats: {} }));
+      const got = await pg.evaluate(() => ({ body: document.body.textContent, a: document.getElementById("mixa").textContent,
+        b: document.getElementById("mixb").textContent, bIn: document.getElementById("mixb").parentNode.id, lead: document.getElementById("lead").getAttribute("dir") }));
+      const calls = await b.sw.evaluate(() => self.__cjkCalls);
+      const whole = norm(got.body) === norm(orig.body);
+      if (mode === "echo") {
+        check(results, `${from}: translated, no text dropped or doubled, link and bold kept with their text`,
+          s3.state === "translated" && whole && got.a === orig.a && got.b === orig.b && got.bIn === "mix" && s3.stats.fallbacks === 0,
+          `${s3.state}, whole ${whole}, a "${got.a}", b "${got.b}", fallbacks ${s3.stats.fallbacks}`);
+        if (from === "ja" || from === "zh-Hans") {
+          const chars = calls.map((c) => (c.join("").match(CJK) || []).length);
+          const total = chars.reduce((x, y) => x + y, 0);
+          const st3 = await stats(pg);
+          check(results, `${from}: first batch is part of the page (~350 words by segments), not the whole page`,
+            calls.length >= 2 && chars[0] <= 1200 && chars[0] < total / 2, `${calls.length} calls, CJK characters per call ${chars.join("/")}`);
+          check(results, `${from}: word stats count segments (1.2-3 characters per word)`, total / st3.words >= 1.2 && total / st3.words <= 3,
+            `${st3.words} words for ${total} characters, visible ${st3.visibleWords}`);
+        }
+        if (from === "ar" || from === "he") check(results, `${from}: RTL source: translated blocks get dir=auto`, got.lead === "auto", String(got.lead));
+      } else {
+        check(results, `${from}: emptied bold gets its words back, no text dropped or doubled`, s3.state === "translated" && whole && got.b.length > 0 && got.bIn === "mix"
+          && got.a === orig.a, `whole ${whole}, a "${got.a}", b "${got.b}" (was "${orig.b}"), fallbacks ${s3.stats.fallbacks}`);
+      }
+      await restore(b.sw, t); await sleep(300);
+      const after3 = await domSnapshot(pg);
+      const dirs = await pg.evaluate(() => document.querySelectorAll("[dir]").length);
+      check(results, `${from} (${mode}): restore exact`, after3.nodes === clean3.nodes && dirs === (from === "ar" || from === "he" ? 1 : 0),
+        after3.nodes === clean3.nodes ? `${dirs} dir attributes` : diff(clean3.nodes, after3.nodes));
+    }
+    await pg.close();
+  }
+  await b.sw.evaluate(() => { self.__cjkMode = null; });
 
   /* ---------- perf-6: the background stops ---------- */
   await page.reload(); await page.waitForTimeout(300);
