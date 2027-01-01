@@ -40,6 +40,7 @@
     }
   ],
   "permissions": ["storage", "unlimitedStorage", "contextMenus", "activeTab", "scripting"],
+  "host_permissions": ["https://content-signature-2.cdn.mozilla.net/*"],
   "commands": {
     "translate-page": {
       "suggested_key": { "default": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" },

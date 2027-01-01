@@ -42,10 +42,20 @@ defence in depth: web pages cannot send messages at all.
 
 **Models.** Models are downloaded on first use and checked against the SHA-256
 in Mozilla's model list, packed and unpacked; corrupt or truncated files are
-refused. The list itself is trusted on its HTTPS connection to Mozilla: its
-content signature (which Firefox checks) is not verified yet, so someone who
-can rewrite that response can make the extension use a different model from
-the list. The output still stays text.
+refused. The list itself is used only after its content signature verifies,
+the check Firefox makes on Remote Settings collections
+(`extension/engine/signature.js`): the canonical JSON of the whole list and
+its timestamp, ECDSA P-384 with SHA-384, and the signature's certificate chain
+walked to Mozilla's content-signing root, pinned by the SHA-256 of its DER
+(validity dates, issuer names and signatures, CA and key-usage limits, the
+end-entity name `remote-settings.content-signature.mozilla.org`; unknown
+critical extensions are refused). The signature response's own `public_key`
+is never used. A list is saved only after it verifies, a verified list older
+than the saved one is refused, and lists saved by versions before this check
+are not used. So someone who can rewrite Mozilla's responses cannot make the
+extension install a different model; at worst they can stop list updates
+(the saved list and installed models keep working). The engine's output
+still stays text.
 
 **Downloads a page can cause.** A page cannot make the extension download by
 itself, except on a site you set to "Always translate": there only the

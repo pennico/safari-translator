@@ -80,6 +80,9 @@ jobs:
       - name: Unit checks (parser, model rules)
         working-directory: jstest
         run: node unit.mjs
+      - name: Content signature of Mozilla's model list (captured list, built chains)
+        working-directory: jstest
+        run: node test-signature.mjs
       - name: Acceptance checks in headless Chromium
         working-directory: jstest
         run: node test.mjs

@@ -8,7 +8,7 @@ var api = (globalThis.browser && globalThis.browser.runtime) ? globalThis.browse
 // root). Used by the background (both hosts) and engine/worker.js.
 var ENGINE_METHODS = ["languages", "route", "detect", "prepare", "translate", "remove", "download"];
 var ENGINE_SCRIPTS = ["engine/vendor/fzstd.js", "engine/vendor/bergamot-translator.js", "engine/vendor/fasttext_wasm.js",
-  "engine/vendor/fasttext.js", "engine/engine.js"];
+  "engine/vendor/fasttext.js", "engine/signature.js", "engine/engine.js"];
 
 var DEFAULT_SETTINGS = {
   target: "en", // translate into

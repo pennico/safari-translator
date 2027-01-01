@@ -81,6 +81,19 @@ async function cdnFromCache(route) {
   await route.fulfill({ status: 200, body, headers: { "content-type": "application/octet-stream", "access-control-allow-origin": "*" } });
 }
 
+/** The content-signature chain host sends no CORS header; the extension reads it through its host permission. A plain
+ *  page running engine/worker.js (engine.html, engine-rotate.html) has no such permission, so these runs get the same
+ *  file fetched by Node with a CORS header added. The file itself is unchanged and still verified by the engine. */
+export const CHAIN_HOST = "https://content-signature-2.cdn.mozilla.net/**";
+export async function routeChain(ctx) {
+  await ctx.route(CHAIN_HOST, async (route) => {
+    const res = await fetch(route.request().url()).catch(() => null);
+    if (!res) { await route.abort(); return; }
+    await route.fulfill({ status: res.status, body: Buffer.from(await res.arrayBuffer()),
+      headers: { "content-type": res.headers.get("content-type") || "text/plain", "access-control-allow-origin": "*" } });
+  });
+}
+
 /** The tab showing `page` (tab URLs are hidden without the "tabs" permission, so match by an id the page gets). */
 export async function tabIdOf(sw, page) {
   await page.bringToFront();

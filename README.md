@@ -46,9 +46,11 @@ Mozilla's model list (Firefox's Remote Settings collection `translations-models-
 
 Models are downloaded from Mozilla the first time a language is used, checked against Mozilla's SHA-256 (packed and
 unpacked), unpacked (zstd) and kept in the extension's storage. A language pair takes 14–45 MB per direction.
-The SHA-256 values come from the same HTTPS model list as the file addresses, so the check catches corrupt or
-truncated downloads, but the models' authenticity rests on TLS to Mozilla's servers: the extension does not (yet)
-verify the content signature Firefox checks on that list.
+The SHA-256 values and file addresses come from Mozilla's model list, and the extension uses that list only after
+checking Mozilla's content signature on it, as Firefox does: ECDSA P-384 over the whole list, with a certificate
+chain that must end in Mozilla's root (pinned by its SHA-256, the value in Firefox's source). A list that does not
+verify is never saved; the Languages page says "Mozilla's model list could not be verified; using the saved list",
+and installed languages keep working. So a rewritten list (on the network or at a CDN) cannot swap in other models.
 
 ## Install
 
@@ -70,8 +72,13 @@ updating and uninstalling.
 
 - Page text is read only by the extension's content script and the engine, both inside Safari on your Mac. Nothing
   is sent anywhere.
-- The only network use is Mozilla's model list (`firefox.settings.services.mozilla.com`) and model files
-  (`firefox-settings-attachments.cdn.mozilla.net`). Neither request contains page content.
+- The only network use is Mozilla's: the model list and its signature (`firefox.settings.services.mozilla.com`),
+  the certificate chain for that signature (`content-signature-2.cdn.mozilla.net`, a public file) and the model files
+  (`firefox-settings-attachments.cdn.mozilla.net`). None of these requests contains page content.
+- The chain's host sends no CORS header, so the extension asks for website access to that one host
+  (`host_permissions`); it reads nothing there but the chain file. Safari grants it with "Always Allow on Every
+  Website". If you allow the extension only on some sites, Safari may not let it read the chain, and the model list
+  cannot be verified: installed languages keep working, new ones can't be downloaded until you allow that host.
 - What Mozilla does learn from those requests: your IP address, which language pairs you download (each model file
   has its own address, so the pair is visible), and when the extension fetches the model list (at most once a day,
   and only when the extension is used). Download the languages you need on the Languages page ahead of time if you

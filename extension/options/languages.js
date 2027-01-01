@@ -25,6 +25,9 @@ async function load(refresh = false) {
   settings = await getSettings();
   try {
     langs = await engineCall("languages", { refresh });
+    // The last list refresh failed (not reachable, or the list's signature did not verify): say so, once.
+    if (langs.notice) status(langs.notice, "err");
+    else if (refresh) status("");
   } catch (e) {
     langs = null;
     status(e.message, "err");

@@ -99,6 +99,26 @@ try {
   check(results, "Languages: focus back on the same pair after re-render", row.focus === "dl-sv-en", String(row.focus));
   check(results, "Languages: download button named with pair and size (ux-7)", /^Download Swedish → English, [\d.]+ MB$/.test(row.label || ""), row.label);
   await b.context.unroute(CDN);
+
+  /* ---------- 4. Languages: a model list that does not verify (priv-3) ---------- */
+  const SETTINGS = "https://firefox.settings.services.mozilla.com/**";
+  await b.context.route(SETTINGS, async (route) => {
+    const res = await fetch(route.request().url());
+    const headers = { "content-type": "application/json", etag: res.headers.get("etag") || "", "access-control-allow-origin": "*", "access-control-expose-headers": "ETag" };
+    const body = await res.json();
+    if (Array.isArray(body.data)) body.data = body.data.slice(1); // one record left out: the signature no longer matches
+    await route.fulfill({ status: 200, body: JSON.stringify(body), headers });
+  });
+  const before = await lp.textContent("#fetched");
+  await lp.click("#refresh");
+  await lp.waitForFunction(() => document.getElementById("status").textContent.includes("verified"), null, { timeout: 60000 }).catch(() => {});
+  const note = await lp.evaluate(() => ({ text: document.getElementById("status").textContent, cls: document.getElementById("status").className,
+    fetched: document.getElementById("fetched").textContent, rows: document.querySelectorAll('[data-focus^="dl-"]').length }));
+  check(results, "Languages: a list that does not verify → one clear line, the saved list stays",
+    note.text === "Mozilla's model list could not be verified; using the saved list." && note.cls === "err" && note.fetched === before && note.rows > 10,
+    `${note.text} (${note.cls}); fetched ${before} → ${note.fetched}; ${note.rows} download buttons`);
+  await b.context.unroute(SETTINGS);
+  await lp.close();
 } catch (e) {
   check(results, "no exceptions", false, e.stack.split("\n").slice(0, 3).join(" "));
 } finally {

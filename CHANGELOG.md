@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Security
+- Mozilla's model list is checked against its content signature before it is saved or used, as Firefox does: ECDSA
+  P-384 over the whole list, with the certificate chain walked to Mozilla's content-signing root (pinned by SHA-256).
+  A list that does not verify (changed, older than the saved one, signed by another chain) is refused; the saved list
+  stays in use and the Languages page says "Mozilla's model list could not be verified; using the saved list". A list
+  saved by an earlier version is fetched and verified again before it is used. Before, a rewritten list could make
+  the extension install other models (for example Swedish files for Danish).
+- New website access for one host, `content-signature-2.cdn.mozilla.net`, where Mozilla publishes the certificate
+  chain (it sends no CORS header). The list itself now comes from the list and collection addresses on
+  `firefox.settings.services.mozilla.com` (as before), not from any new host.
+
 ## 0.3.0 — 2026-11-28
 A review of 0.2.0 found bugs in memory use, restoring pages and messages, and gaps in the tests; this release fixes them.
 

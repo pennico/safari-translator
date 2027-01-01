@@ -1,4 +1,5 @@
-// The whole suite, one script after another (each starts its own browser): unit checks, the acceptance checks,
+// The whole suite, one script after another (each starts its own browser): unit checks, the model list's content
+// signature, the acceptance checks,
 // the page, engine/background and popup checks, and the engine in WebKit.
 // usage: ./run.sh all.mjs [--no-webkit]   (--no-webkit: Chromium only, for a machine without Playwright's WebKit)
 // Exit code 0 = every script passed. Each script's results are in out/.
@@ -6,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { HERE } from "./lib.mjs";
 
 const noWebkit = process.argv.includes("--no-webkit");
-const scripts = [["unit.mjs"], ["test.mjs"], ["test-page.mjs"], ["test-engine.mjs", ...(noWebkit ? ["--no-webkit"] : [])], ["test-popup.mjs"]];
+const scripts = [["unit.mjs"], ["test-signature.mjs"], ["test.mjs"], ["test-page.mjs"], ["test-engine.mjs", ...(noWebkit ? ["--no-webkit"] : [])], ["test-popup.mjs"]];
 if (!noWebkit) scripts.push(["webkit-engine.mjs"]);
 const summary = [];
 for (const args of scripts) {

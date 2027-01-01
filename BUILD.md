@@ -60,8 +60,10 @@ use (`service_worker`, `preferred_environment`, `open_in_tab`, `browser_specific
 1. Safari › Settings › **Extensions** › tick **Translator for Safari**.
 2. In the same pane: **Edit Websites…** › "Other websites" › **Allow** (or "Always Allow on Every Website" when
    Safari asks on the first page). That is needed for "Always translate this site" and for right-click translation
-   anywhere. Allowing site by site works too; the toolbar button then still works on other sites, because clicking
-   it grants that tab.
+   anywhere, and it lets the extension read the certificate chain it needs to verify Mozilla's model list
+   (`content-signature-2.cdn.mozilla.net`). Allowing site by site works too; the toolbar button then still works on
+   other sites, because clicking it grants that tab. The model list can then only be verified if that host is allowed
+   as well (the Languages page says so when it could not be verified); installed languages work either way.
 3. If the button isn't in the toolbar: View › Customize Toolbar… and drag it in.
 4. Keyboard shortcut: ⇧⌘Y. macOS also uses ⇧⌘Y for the Stickies "Make Sticky Note" service; if that one wins, pick
    another shortcut in Safari › Settings › Extensions › Translator for Safari.

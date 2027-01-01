@@ -1,0 +1,8 @@
+{
+  "note": "Mozilla's model list as served on 2027-01-01 13:17 UTC, unedited: records.json = GET records (body), collection.json = GET the collection (its metadata holds the signature), chain.pem = GET the signature's x5u. The signed timestamp is the records response's ETag. The end-entity certificate expires 2027-01-23, so tests verify at capturedAt.",
+  "capturedAt": "2027-01-01T13:17:00Z",
+  "recordsUrl": "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2/records",
+  "collectionUrl": "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2",
+  "x5u": "https://content-signature-2.cdn.mozilla.net/g/chains/202402/remote-settings.content-signature.mozilla.org-2027-01-23-18-04-37.chain",
+  "recordsEtag": "\"1791321468867\""
+}

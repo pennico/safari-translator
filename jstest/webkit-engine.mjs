@@ -6,7 +6,7 @@
 // root (libraries unpacked into .libs by setup.sh). See launchWebKit in lib.mjs.
 import { chromium } from "playwright";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { serveFixtures, launchWebKit, check, HERE, OUT } from "./lib.mjs";
+import { serveFixtures, launchWebKit, routeChain, check, HERE, OUT } from "./lib.mjs";
 import { join } from "node:path";
 
 const srv = await serveFixtures();
@@ -23,6 +23,7 @@ for (const [name, launch] of hosts) {
   try {
     browser = await launch();
     const ctx = await browser.newContext();
+    await routeChain(ctx); // a plain page has no host permission for the chain host (see lib.mjs)
     if (name === "chromium") {
       await ctx.route("https://firefox-settings-attachments.cdn.mozilla.net/**", async (route) => {
         const url = new URL(route.request().url());

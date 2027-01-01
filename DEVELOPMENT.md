@@ -10,10 +10,12 @@ extension/            the Web Extension (load unpacked in Chromium; Apple's conv
   manifest.json       MV3; background: Safari uses "scripts" (a background page), Chromium the service worker
   background/         engine host, messages, right-click menu, ⇧⌘Y, toolbar badge
   content/content.js  page walking, applying, Show original, MutationObserver, status note, selection bubble
-  engine/             engine.js (models, Bergamot, fastText), worker.js, vendor/ (pinned third-party files)
+  engine/             engine.js (models, Bergamot, fastText), signature.js (content signature of the model list),
+                      worker.js, vendor/ (pinned third-party files)
   popup/ options/ ui/ shared/ icons/
 tools/                mac-build.sh, fetch-engine.mjs (re-download + check vendor files), make-icons.mjs, *.svg
-jstest/               headless tests: all.mjs runs unit, test, test-page, test-engine, test-popup, webkit-engine;
+jstest/               headless tests: all.mjs runs unit, test-signature, test, test-page, test-engine, test-popup,
+                      webkit-engine;
                       speed.mjs, shots.mjs
 scripts/              scan-private.sh, scan-commits.sh (CI: no private details in the tree, commits or tags)
 ```
@@ -55,6 +57,14 @@ Things to know:
   GIO TLS module; it stops with an error naming what is missing. `./setup.sh --no-webkit` skips WebKit; then run the
   tests with `--no-webkit`.
 - Test pages are in `jstest/fixtures/` (Danish text written for the tests).
+- The model list's content signature: `test-signature.mjs` (Node, no browser) checks `engine/signature.js` against
+  Mozilla's real list, signature and chain captured in `jstest/fixtures/signature/` (verified at the capture time,
+  since the end-entity certificate expires after a few weeks), and against chains it builds at run time with fresh
+  keys (wrong name, expired, not a CA, other root …). `test-engine.mjs` (priv-3) checks in the extension that a
+  refused list is never saved, with Mozilla's live list changed per case through a route.
+- The chain host (`content-signature-2.cdn.mozilla.net`) sends no CORS header. The extension reads it through its
+  host permission; the plain-page harnesses (`engine.html`, `engine-rotate.html`) have none, so those runs get the file
+  through `routeChain` in `lib.mjs` (fetched by Node, CORS header added, content unchanged).
 
 ## Bundled engine files (extension/engine/vendor/)
 
@@ -79,6 +89,15 @@ Things to know:
 - `wasm-unsafe-eval` in the extension CSP works from Safari 26, hence the minimum version.
 - Context-menu items live in memory only: they are created again at every background start.
 - `storage.local` is capped without `unlimitedStorage`; models live in IndexedDB.
+- Model list signature, why this route: Remote Settings' `/changeset` (list + signature in one response) and the
+  chain host send no CORS header; `/records` and the collection metadata do. So the list comes from `/records` (its
+  ETag is the timestamp Mozilla signs) plus the collection's `signature`, and only the chain needs a host permission:
+  one host, `https://content-signature-2.cdn.mozilla.net/*`. In WebKit a background page's fetch skips CORS only for
+  *granted* patterns (`WebExtensionContext::corsDisablingPatterns`), and `<all_urls>` from the content scripts is
+  already requested, so users who chose "Always Allow on Every Website" need nothing new. Safari does not list host
+  permissions in its install prompt. If the chain can't be read, the list is not verified and not used: there is
+  no fallback that skips the chain. A root change at Mozilla would stop list updates until the pinned hash
+  (`ROOT_SHA256` in signature.js) is updated.
 
 ## When something fails in Safari
 

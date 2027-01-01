@@ -3,7 +3,7 @@
 // usage: ./run.sh test-engine.mjs [--no-webkit]   Exit code 0 = all passed. Results also in out/test-engine-results.json.
 // Chromium runs the engine in the extension's service worker; WebKit (Safari's engine family) runs engine/worker.js
 // as Safari's background page does, with models from Mozilla's CDN.
-import { launch, launchWebKit, serveFixtures, tabIdOf, translate, waitState, status, contentEval, check, OUT, HERE } from "./lib.mjs";
+import { launch, launchWebKit, serveFixtures, tabIdOf, translate, waitState, status, contentEval, routeChain, check, OUT, HERE } from "./lib.mjs";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -219,6 +219,119 @@ try {
   await b.context.unroute(CDN, offline);
   await putRecords(saved);
 
+  /* priv-3: the model list is used only when Mozilla's content signature verifies. Live list and metadata, fetched by
+   * Node and served through a route, changed per case; the chain comes live through the extension's host permission.
+   * The crypto cases (chains, dates, names, canonical JSON) are in test-signature.mjs; here: refused lists are never
+   * saved, the saved list stays in use with one clear line, the CDN-skew retry, rollback, first run, old saved lists. */
+  {
+    const COLL = "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2";
+    const liveRes = await fetch(`${COLL}/records`);
+    const live = { etag: liveRes.headers.get("etag"), records: (await liveRes.json()).data, coll: await (await fetch(COLL)).json() };
+    const liveTs = Number(String(live.etag).replace(/\D/g, ""));
+    let serveFn = null;
+    const settings = async (route) => {
+      const u = new URL(route.request().url());
+      const got = serveFn(u);
+      const body = u.pathname.endsWith("/records") ? { data: got.records } : got.coll;
+      await route.fulfill({ status: 200, body: JSON.stringify(body), headers: { "content-type": "application/json", etag: got.etag,
+        "access-control-allow-origin": "*", "access-control-expose-headers": "ETag, Next-Page" } });
+    };
+    await b.context.route(RECORDS, settings);
+    const unchanged = () => ({ records: live.records, etag: live.etag, coll: live.coll });
+    const getSaved = () => sw(() => new Promise((res, rej) => {
+      const q = indexedDB.open("translator", 1);
+      q.onsuccess = () => { const g = q.result.transaction("kv").objectStore("kv").get("records"); g.onsuccess = () => res(g.result || null); g.onerror = () => rej(g.error); };
+      q.onerror = () => rej(q.error);
+    }));
+    const delSaved = () => sw(() => new Promise((res, rej) => {
+      const q = indexedDB.open("translator", 1);
+      q.onsuccess = () => { const tx = q.result.transaction("kv", "readwrite"); tx.objectStore("kv").delete("records"); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); };
+    }));
+    const refresh = () => sw(() => engineHost.call("languages", { refresh: true })
+      .then((r) => ({ notice: r.notice, daen: (r.pairs.find((p) => p.from === "da" && p.to === "en") || {}).downloadSize }), (e) => ({ error: e.message })));
+    const daenHashes = (list) => list.filter((r) => r.sourceLanguage === "da" && r.targetLanguage === "en").map((r) => r.attachment.hash).sort().join(",");
+    const realDaen = daenHashes(live.records);
+    const NOTICE = "Mozilla's model list could not be verified; using the saved list.";
+
+    serveFn = unchanged;
+    await sw(() => engineHost.reset());
+    const base = await refresh();
+    const good = await getSaved();
+    check(results, "priv-3: the live list verifies and is saved as verified, with its timestamp",
+      !base.error && base.notice === null && good && good.verified === true && good.timestamp === liveTs && daenHashes(good.list) === realDaen,
+      base.error || `timestamp ${good && good.timestamp}, ${good && good.list.length} records`);
+
+    // Tampered lists: each refused, the saved list (same fetchedAt, same da→en files) kept, one clear line.
+    const swap = structuredClone(live.records); // the gate's case: da→en pointing at sv→en's files
+    for (const r of swap.filter((x) => x.sourceLanguage === "da" && x.targetLanguage === "en")) {
+      const sv = live.records.find((x) => x.sourceLanguage === "sv" && x.targetLanguage === "en" && x.fileType === r.fileType && x.version === r.version)
+        || live.records.find((x) => x.sourceLanguage === "sv" && x.targetLanguage === "en" && x.fileType === r.fileType);
+      if (sv) { r.attachment = structuredClone(sv.attachment); r.decompressedHash = sv.decompressedHash; r.decompressedSize = sv.decompressedSize; }
+    }
+    const badSig = structuredClone(live.coll);
+    const sg = badSig.data.signature.signature;
+    badSig.data.signature.signature = (sg[10] === "A" ? "B" : "A") + sg.slice(1, 10) + sg.slice(10);
+    const otherHost = structuredClone(live.coll);
+    otherHost.data.signature.x5u = "https://example.com/chain.pem";
+    const cases = [
+      ["the gate's da→en → sv→en swap", () => ({ ...unchanged(), records: swap })],
+      ["a record removed", () => ({ ...unchanged(), records: live.records.slice(1) })],
+      ["a record added", () => ({ ...unchanged(), records: [...live.records, { ...live.records[0], id: "00000000-0000-0000-0000-000000000000" }] })],
+      ["a record changed", () => ({ ...unchanged(), records: live.records.map((r, i) => (i === 3 ? { ...r, version: "3.99" } : r)) })],
+      ["the timestamp changed", () => ({ ...unchanged(), etag: `"${liveTs + 1}"` })],
+      ["the signature swapped", () => ({ ...unchanged(), coll: badSig })],
+      ["the chain on another host", () => ({ ...unchanged(), coll: otherHost })],
+    ];
+    for (const [name, fn] of cases) {
+      let hits = 0;
+      serveFn = (u) => { hits++; return fn(u); };
+      const r = await refresh();
+      const after = await getSaved();
+      check(results, `priv-3: refused: ${name}; the saved list is kept`,
+        r.notice === NOTICE && after && after.fetchedAt === good.fetchedAt && daenHashes(after.list) === realDaen && r.daen === base.daen,
+        `${r.error || r.notice}; requests ${hits}; saved ${after && after.fetchedAt === good.fetchedAt ? "unchanged" : "CHANGED"}`);
+    }
+
+    // Mozilla's CDN can serve the list and the metadata from different moments: one retry past the cache.
+    const urls = [];
+    serveFn = (u) => { urls.push(u.pathname.split("/").pop() + u.search); return u.search.includes("_expected=") ? unchanged() : { ...unchanged(), records: swap }; };
+    const retry = await refresh();
+    check(results, "priv-3: a list that does not match its signature is asked for once more past the cache, then accepted",
+      retry.notice === null && (await getSaved()).fetchedAt > good.fetchedAt && urls.some((x) => x.includes("_expected=")), urls.join(" "));
+
+    // Rollback: a verified list older than the saved one is refused.
+    serveFn = unchanged;
+    const cur = await getSaved();
+    await putRecords({ ...cur, timestamp: liveTs + 1000 });
+    await sw(() => engineHost.reset());
+    const rb = await refresh();
+    check(results, "priv-3: a list older than the saved one is refused (rollback)", rb.notice === NOTICE && (await getSaved()).timestamp === liveTs + 1000, rb.error || rb.notice);
+
+    // A list saved by 0.3.0 (no signature check) is not used: the engine fetches and verifies a new one.
+    await putRecords({ fetchedAt: Date.now(), list: swap });
+    await sw(() => engineHost.reset());
+    const rt = await sw(() => engineHost.call("route", { from: "sv", to: "en" }).then((r) => r.need, (e) => e.message));
+    const upg = await getSaved();
+    check(results, "priv-3: a saved list from before the check is replaced by a verified one",
+      upg.verified === true && daenHashes(upg.list) === realDaen && typeof rt === "number", `route need ${rt}, verified ${upg.verified}`);
+
+    // First run and the list does not verify: no list is saved, a clear error, installed languages still translate.
+    await delSaved();
+    serveFn = () => ({ ...unchanged(), records: swap });
+    await sw(() => engineHost.reset());
+    const first = await sw(() => engineHost.call("languages", {}).then(() => "no error", (e) => e.message));
+    const none = await getSaved();
+    const inst = await sw(() => engineHost.call("translate", { from: "da", to: "en", items: [{ text: "God morgen.", html: false }] }).then((r) => r.texts[0], (e) => "ERR " + e.message));
+    const newPair = await sw(() => engineHost.call("route", { from: "fi", to: "en" }).then((r) => JSON.stringify(r), (e) => e.message));
+    check(results, "priv-3: first run with a list that does not verify → nothing saved, a clear error",
+      /could not be verified, so no language models can be downloaded now/.test(first) && none === null, `${first}; saved ${JSON.stringify(none)}`);
+    check(results, "priv-3: … and the installed da→en still translates, a new pair says why it can't", !inst.startsWith("ERR") && /could not be verified/.test(newPair), `${inst} | ${newPair}`);
+
+    await b.context.unroute(RECORDS, settings);
+    await putRecords(saved);
+    await sw(() => engineHost.reset());
+  }
+
   /* sec-4 (engine part): NUL and other C0 controls inside HTML text don't abort the engine. */
   const nul = await sw(() => engineHost.call("translate", { from: "da", to: "en", items: [
     { text: "Det regner\u0000 i <b data-t=\"0\">Aarhus</b>\u0007 i dag.", html: true }, { text: "God morgen.", html: false }] })
@@ -235,7 +348,9 @@ if (!process.argv.includes("--no-webkit")) {
   let browser;
   try {
     browser = await launchWebKit();
-    const page = await (await browser.newContext()).newPage();
+    const wctx = await browser.newContext();
+    await routeChain(wctx); // a plain page has no host permission for the chain host (see lib.mjs)
+    const page = await wctx.newPage();
     await page.goto(srv.url + "engine-rotate.html");
     await page.evaluate(() => window.download());
     const rot = await page.evaluate(() => window.runRotate());
