@@ -76,7 +76,7 @@ function renderAll() {
     ...inst.map((p) => h("tr", {},
       h("td", { textContent: pairName(p) }),
       h("td", { class: "muted small", textContent: [p.architecture, p.version && `v${p.version}`, p.partial && "incomplete",
-        p.outdated && "newer version available", p.orphan && "no longer offered"].filter(Boolean).join(" · ") }),
+        p.outdated && "newer version available", p.orphan && langs.listed !== false && "no longer offered"].filter(Boolean).join(" · ") }),
       h("td", { class: "num", textContent: fmtMB(p.installedSize) }),
       h("td", { class: "act" }, h("button", { class: "danger", textContent: "Delete", "aria-label": `Delete ${pairName(p)}, ${fmtMB(p.installedSize)}`,
         dataset: { focus: `del-${p.from}-${p.to}` }, on: { click: () => remove(p) } })))))

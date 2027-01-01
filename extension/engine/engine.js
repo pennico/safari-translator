@@ -21,6 +21,7 @@ const ENGINE_CONST = {
   COLLECTION_URL: "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2",
   RECORDS_URL: "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/translations-models-v2/records",
   RECORDS_MAX_PAGES: 20,
+  MAX_SIGNATURES: 4, // candidates tried from the collection's `signatures`
   CDN: "https://firefox-settings-attachments.cdn.mozilla.net/",
   MODEL_MAJOR: 3, // Firefox's LANGUAGE_MODEL_MAJOR_VERSION_MIN/MAX for bergamot-translator 4.x
   RECORDS_MAX_AGE_MS: 24 * 3600 * 1000, // older: answer from the saved list and refresh it in the background
@@ -149,9 +150,9 @@ class TranslatorEngine {
     }
     if (!this.records) {
       // No usable list: don't fetch again on every call after a failure (an hour after a list that did not verify,
-      // a minute after a network error); the Languages page's Refresh always tries.
+      // a minute after a network error or an unreadable chain); the Languages page's Refresh always tries.
       const e = this.recordsError;
-      if (!refresh && e && Date.now() - e.at < (e.unverified ? ENGINE_CONST.RECORDS_RETRY_MS : 60 * 1000)) throw e;
+      if (!refresh && e && Date.now() - e.at < (e.hold || 60 * 1000)) throw e;
       await this.#refreshRecords();
       return this.records.list;
     }
@@ -163,13 +164,10 @@ class TranslatorEngine {
     return this.records.list;
   }
 
-  /** What the Languages page should say about the list: null, or one line when the last refresh failed. */
+  /** What the Languages page should say about the list: null, or the last refresh's failure in one line. */
   listNotice() {
     const e = this.recordsError;
-    if (!e || !this.records) return null;
-    return e.unverified
-      ? "Mozilla's model list could not be verified; using the saved list."
-      : "Couldn't reach Mozilla to refresh the model list; using the saved list.";
+    return e ? e.message : null;
   }
 
   /** GET with the refresh timeout. */
@@ -180,7 +178,7 @@ class TranslatorEngine {
     return res;
   }
 
-  /** Records, their timestamp (the ETag) and the collection's signature; `bust` adds a cache key (CDN skew retry). */
+  /** Records, their timestamp (the ETag) and the collection's signatures; `bust` adds a cache key (CDN skew retry). */
   async #fetchList(bust) {
     const q = bust ? `?_expected=${bust}` : "";
     let res = await this.#get(ENGINE_CONST.RECORDS_URL + q);
@@ -194,17 +192,24 @@ class TranslatorEngine {
       const next = res.headers.get("Next-Page");
       if (!next) break;
       // Kinto paginates with a Next-Page URL; follow it only on the same collection.
-      if (page >= ENGINE_CONST.RECORDS_MAX_PAGES || !next.startsWith(ENGINE_CONST.RECORDS_URL + "?")) throw new Error("model list paging not followed");
+      if (page >= ENGINE_CONST.RECORDS_MAX_PAGES || !next.startsWith(ENGINE_CONST.RECORDS_URL + "?")) {
+        throw new ContentSignature.SignatureError("paging", "model list paging leaves the collection");
+      }
       res = await this.#get(next);
     }
     if (!records.length) throw new Error("empty model list");
     const meta = await (await this.#get(ENGINE_CONST.COLLECTION_URL + q)).json();
-    const signature = meta && meta.data && meta.data.signature;
-    if (!signature) throw new Error("collection without a signature");
-    return { records, timestamp: Number(m[1]), signature };
+    const data = (meta && meta.data) || {};
+    // Like Firefox: every entry of `signatures` is a candidate (Mozilla lists more than one around key rotations),
+    // `signature` when there is no list.
+    const signatures = (Array.isArray(data.signatures) && data.signatures.length ? data.signatures : [data.signature])
+      .filter((x) => x && typeof x === "object").slice(0, ENGINE_CONST.MAX_SIGNATURES);
+    if (!signatures.length) throw new ContentSignature.SignatureError("input", "collection without a signature");
+    const modified = /^\d{1,15}$/.test(String(data.last_modified)) ? Number(data.last_modified) : 0;
+    return { records, timestamp: Number(m[1]), signatures, modified };
   }
 
-  /** The PEM chain named by the signature (kept for this session: each chain file name is unique). */
+  /** The PEM chain named by a signature (kept for this session: each chain file name is unique). */
   async #chain(x5u) {
     if (!ContentSignature.chainUrlAllowed(x5u)) throw new ContentSignature.SignatureError("x5u", "certificate chain is not on Mozilla's content-signature host");
     this.chains ||= new Map();
@@ -213,24 +218,38 @@ class TranslatorEngine {
       try { text = await (await this.#get(x5u)).text(); }
       catch (e) { throw new ContentSignature.SignatureError("chain-fetch", `certificate chain not loaded (${e && e.message})`); }
       if (text.length > 64 * 1024) throw new ContentSignature.SignatureError("chain-length", "certificate chain too large");
-      this.chains.clear();
+      if (this.chains.size >= ENGINE_CONST.MAX_SIGNATURES) this.chains.clear();
       this.chains.set(x5u, text);
     }
     return this.chains.get(x5u);
   }
 
+  /** Does one of the list's signatures verify? Throws the most telling refusal when none does. */
+  async #check(g) {
+    const errors = [];
+    for (const signature of g.signatures) {
+      try {
+        await ContentSignature.verify({ records: g.records, timestamp: g.timestamp, signature, chainPem: await this.#chain(signature.x5u) });
+        return;
+      } catch (e) {
+        if (!(e instanceof ContentSignature.SignatureError)) throw e;
+        errors.push(e);
+      }
+    }
+    throw errors.find((e) => e.reason === "signature") || errors[0];
+  }
+
   /** A verified list, or throws (SignatureError for a list that did not verify). */
   async #verifiedList() {
     let got = await this.#fetchList();
-    const check = async (g) => ContentSignature.verify({ records: g.records, timestamp: g.timestamp, signature: g.signature, chainPem: await this.#chain(g.signature.x5u) });
     try {
-      await check(got);
+      await this.#check(got);
     } catch (e) {
       // The list and the metadata are cached separately by Mozilla's CDN, so right after Mozilla publishes a change
-      // they can disagree for a while: ask once more past the cache before giving up.
+      // they can disagree for a while: ask once more past the cache (a key neither response has had yet).
       if (!(e instanceof ContentSignature.SignatureError) || e.reason !== "signature") throw e;
-      got = await this.#fetchList(got.timestamp);
-      await check(got);
+      got = await this.#fetchList(Math.max(got.timestamp, got.modified) + 1);
+      await this.#check(got);
     }
     if (this.records && this.records.timestamp && got.timestamp < this.records.timestamp) {
       throw new ContentSignature.SignatureError("rollback", "list is older than the saved one");
@@ -253,13 +272,20 @@ class TranslatorEngine {
       } catch (e) {
         this.recordsRetryAt = Date.now() + ENGINE_CONST.RECORDS_RETRY_MS;
         const unverified = e instanceof ContentSignature.SignatureError;
+        const chain = unverified && e.reason === "chain-fetch";
         if (typeof console !== "undefined") console.warn(unverified ? "[engine] model list not verified:" : "[engine] model list:", e && e.message);
-        const err = unverified
-          ? userError(this.records
-            ? "Mozilla's model list could not be verified; using the saved list."
-            : "Mozilla's model list could not be verified, so no language models can be downloaded now. Installed languages keep working. Try again later.", e)
-          : userError("Can't reach Mozilla to get the list of language models. Check the connection and try again.", e);
+        const saved = this.records ? "; using the saved list." : ", so no language models can be downloaded now. Installed languages keep working.";
+        const err = chain
+          // Safari: the extension reads the chain only where it has website access (all websites, or this host).
+          ? userError(`Couldn't read the certificate chain from ${new URL(ContentSignature.X5U_ORIGIN).host} to verify Mozilla's model list${saved} Allow the extension on that website (or on every website) in Safari's settings, then press Refresh.`, e)
+          : unverified
+            ? userError(this.records ? "Mozilla's model list could not be verified; using the saved list."
+              : "Mozilla's model list could not be verified, so no language models can be downloaded now. Installed languages keep working. Try again later.", e)
+            : userError(this.records ? "Couldn't reach Mozilla to refresh the model list; using the saved list."
+              : "Can't reach Mozilla to get the list of language models. Check the connection and try again.", e);
         err.unverified = unverified;
+        err.reason = unverified ? e.reason : "network";
+        err.hold = unverified && !chain ? ENGINE_CONST.RECORDS_RETRY_MS : 60 * 1000;
         err.at = Date.now();
         this.recordsError = err;
         throw err;
@@ -363,8 +389,14 @@ class TranslatorEngine {
 
   /** Everything the UI needs: languages, pairs, what's installed. */
   async languages({ refresh = false } = {}) {
-    if (refresh) await this.loadRecords({ refresh: true });
-    const pairs = await this.pairs();
+    let pairs;
+    try {
+      if (refresh) await this.loadRecords({ refresh: true });
+      pairs = await this.pairs();
+    } catch (e) {
+      if (!this.recordsError) throw e;
+      pairs = new Map(); // no usable list: still show (and let the user delete) what is installed; notice says why
+    }
     const installed = await this.installedFiles();
     const inst = await this.installedPairs(pairs);
     const sizeOn = (key) => [...installed.values()].filter((i) => i.pair === key).reduce((s, i) => s + i.size, 0);
@@ -390,7 +422,8 @@ class TranslatorEngine {
         installed: !!have, partial: !have, size: 0, downloadSize: 0, installedSize: sizeOn(key), orphan: true });
     }
     const fetchedAt = this.records ? this.records.fetchedAt : 0;
-    return { pairs: out, fetchedAt, pivot: ENGINE_CONST.PIVOT, notice: this.listNotice() };
+    return { pairs: out, fetchedAt, pivot: ENGINE_CONST.PIVOT, listed: !!this.records, notice: this.listNotice(),
+      noticeReason: this.recordsError ? this.recordsError.reason : null };
   }
 
   /** fileInfo of every stored file, by id (cached; dropped whenever files are written or deleted). */

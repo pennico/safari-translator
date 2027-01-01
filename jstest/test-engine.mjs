@@ -3,7 +3,7 @@
 // usage: ./run.sh test-engine.mjs [--no-webkit]   Exit code 0 = all passed. Results also in out/test-engine-results.json.
 // Chromium runs the engine in the extension's service worker; WebKit (Safari's engine family) runs engine/worker.js
 // as Safari's background page does, with models from Mozilla's CDN.
-import { launch, launchWebKit, serveFixtures, tabIdOf, translate, waitState, status, contentEval, routeChain, check, OUT, HERE } from "./lib.mjs";
+import { launch, launchWebKit, serveFixtures, tabIdOf, translate, waitState, status, contentEval, routeChain, CHAIN_HOST, check, OUT, HERE } from "./lib.mjs";
 import { writeFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import vm from "node:vm";
@@ -232,9 +232,10 @@ try {
     const settings = async (route) => {
       const u = new URL(route.request().url());
       const got = serveFn(u);
-      const body = u.pathname.endsWith("/records") ? { data: got.records } : got.coll;
+      const isRecords = u.pathname.endsWith("/records");
+      const body = isRecords ? { data: got.records } : got.coll;
       await route.fulfill({ status: 200, body: JSON.stringify(body), headers: { "content-type": "application/json", etag: got.etag,
-        "access-control-allow-origin": "*", "access-control-expose-headers": "ETag, Next-Page" } });
+        "access-control-allow-origin": "*", "access-control-expose-headers": "ETag, Next-Page", ...(isRecords && got.next ? { "next-page": got.next } : {}) } });
     };
     await b.context.route(RECORDS, settings);
     const unchanged = () => ({ records: live.records, etag: live.etag, coll: live.coll });
@@ -248,7 +249,7 @@ try {
       q.onsuccess = () => { const tx = q.result.transaction("kv", "readwrite"); tx.objectStore("kv").delete("records"); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); };
     }));
     const refresh = () => sw(() => engineHost.call("languages", { refresh: true })
-      .then((r) => ({ notice: r.notice, daen: (r.pairs.find((p) => p.from === "da" && p.to === "en") || {}).downloadSize }), (e) => ({ error: e.message })));
+      .then((r) => ({ notice: r.notice, reason: r.noticeReason, daen: (r.pairs.find((p) => p.from === "da" && p.to === "en") || {}).downloadSize }), (e) => ({ error: e.message })));
     const daenHashes = (list) => list.filter((r) => r.sourceLanguage === "da" && r.targetLanguage === "en").map((r) => r.attachment.hash).sort().join(",");
     const realDaen = daenHashes(live.records);
     const NOTICE = "Mozilla's model list could not be verified; using the saved list.";
@@ -268,36 +269,69 @@ try {
         || live.records.find((x) => x.sourceLanguage === "sv" && x.targetLanguage === "en" && x.fileType === r.fileType);
       if (sv) { r.attachment = structuredClone(sv.attachment); r.decompressedHash = sv.decompressedHash; r.decompressedSize = sv.decompressedSize; }
     }
-    const badSig = structuredClone(live.coll);
-    const sg = badSig.data.signature.signature;
-    badSig.data.signature.signature = (sg[10] === "A" ? "B" : "A") + sg.slice(1, 10) + sg.slice(10);
-    const otherHost = structuredClone(live.coll);
-    otherHost.data.signature.x5u = "https://example.com/chain.pem";
+    const everySig = (edit) => { const c = structuredClone(live.coll); for (const x of [c.data.signature, ...(c.data.signatures || [])]) if (x) edit(x); return c; };
+    const badSig = everySig((x) => { x.signature = (x.signature[0] === "A" ? "B" : "A") + x.signature.slice(1); });
+    const otherHost = everySig((x) => { x.x5u = "https://example.com/chain.pem"; });
+    const half = Math.floor(live.records.length / 2);
     const cases = [
-      ["the gate's da→en → sv→en swap", () => ({ ...unchanged(), records: swap })],
-      ["a record removed", () => ({ ...unchanged(), records: live.records.slice(1) })],
-      ["a record added", () => ({ ...unchanged(), records: [...live.records, { ...live.records[0], id: "00000000-0000-0000-0000-000000000000" }] })],
-      ["a record changed", () => ({ ...unchanged(), records: live.records.map((r, i) => (i === 3 ? { ...r, version: "3.99" } : r)) })],
-      ["the timestamp changed", () => ({ ...unchanged(), etag: `"${liveTs + 1}"` })],
-      ["the signature swapped", () => ({ ...unchanged(), coll: badSig })],
-      ["the chain on another host", () => ({ ...unchanged(), coll: otherHost })],
+      ["the gate's da→en → sv→en swap", () => ({ ...unchanged(), records: swap }), "signature"],
+      ["a record removed", () => ({ ...unchanged(), records: live.records.slice(1) }), "signature"],
+      ["a record added", () => ({ ...unchanged(), records: [...live.records, { ...live.records[0], id: "00000000-0000-0000-0000-000000000000" }] }), "signature"],
+      ["a record changed", () => ({ ...unchanged(), records: live.records.map((r, i) => (i === 3 ? { ...r, version: "3.99" } : r)) }), "signature"],
+      ["an unsigned record marked deleted", () => ({ ...unchanged(), records: [...live.records, { ...swap.find((r) => r.sourceLanguage === "da"), id: "ffffffff-0000-4000-8000-000000000000", deleted: true }] }), "input"],
+      ["the timestamp changed", () => ({ ...unchanged(), etag: `"${liveTs + 1}"` }), "signature"],
+      ["every signature swapped", () => ({ ...unchanged(), coll: badSig }), "signature"],
+      ["the chain on another host", () => ({ ...unchanged(), coll: otherHost }), "x5u"],
+      ["paging to another collection", (u) => (u.search.includes("_token=") ? unchanged() : { ...unchanged(), records: live.records.slice(0, half),
+        next: "https://firefox.settings.services.mozilla.com/v1/buckets/main/collections/other/records?_token=x" }), "paging"],
     ];
-    for (const [name, fn] of cases) {
+    for (const [name, fn, reason] of cases) {
       let hits = 0;
       serveFn = (u) => { hits++; return fn(u); };
       const r = await refresh();
       const after = await getSaved();
-      check(results, `priv-3: refused: ${name}; the saved list is kept`,
-        r.notice === NOTICE && after && after.fetchedAt === good.fetchedAt && daenHashes(after.list) === realDaen && r.daen === base.daen,
-        `${r.error || r.notice}; requests ${hits}; saved ${after && after.fetchedAt === good.fetchedAt ? "unchanged" : "CHANGED"}`);
+      check(results, `priv-3: refused: ${name} (${reason}); the saved list is kept`,
+        r.notice === NOTICE && r.reason === reason && after && after.fetchedAt === good.fetchedAt && daenHashes(after.list) === realDaen && r.daen === base.daen,
+        `${r.error || r.notice} (${r.reason}); requests ${hits}; saved ${after && after.fetchedAt === good.fetchedAt ? "unchanged" : "CHANGED"}`);
     }
+
+    // Accepted shapes: a list on two pages (Next-Page), the stale entry of `signatures` first, only `signature`.
+    const stale = structuredClone(live.coll);
+    if (Array.isArray(stale.data.signatures)) stale.data.signatures.reverse();
+    const single = structuredClone(live.coll);
+    delete single.data.signatures;
+    for (const [name, fn] of [
+      ["the list on two pages", (u) => (u.search.includes("_token=p2") ? { ...unchanged(), records: live.records.slice(half) }
+        : { ...unchanged(), records: live.records.slice(0, half), next: `${COLL}/records?_token=p2` })],
+      ["`signatures` with the entry that does not match first", () => ({ ...unchanged(), coll: stale })],
+      ["only `signature`, no `signatures`", () => ({ ...unchanged(), coll: single })],
+    ]) {
+      serveFn = fn;
+      const before = (await getSaved()).fetchedAt;
+      const r = await refresh();
+      const after = await getSaved();
+      check(results, `priv-3: accepted: ${name}`, r.notice === null && after.fetchedAt > before && after.list.length === live.records.length && daenHashes(after.list) === realDaen,
+        `${r.error || r.notice || "ok"}; ${after.list.length} records`);
+    }
+
+    // The chain can't be read (in Safari: no website access to its host): a message that names the host.
+    serveFn = unchanged;
+    const chainDown = (route) => route.abort("accessdenied");
+    await b.context.route(CHAIN_HOST, chainDown);
+    await sw(() => engineHost.reset()); // the engine keeps the chain it read in memory
+    const cd = await refresh();
+    await b.context.unroute(CHAIN_HOST, chainDown);
+    check(results, "priv-3: chain not readable → a message naming its host, the saved list kept",
+      cd.reason === "chain-fetch" && /certificate chain from content-signature-2\.cdn\.mozilla\.net.*using the saved list.*Allow the extension on that website/.test(cd.notice || ""),
+      `${cd.error || cd.notice} (${cd.reason})`);
 
     // Mozilla's CDN can serve the list and the metadata from different moments: one retry past the cache.
     const urls = [];
+    const beforeRetry = (await getSaved()).fetchedAt;
     serveFn = (u) => { urls.push(u.pathname.split("/").pop() + u.search); return u.search.includes("_expected=") ? unchanged() : { ...unchanged(), records: swap }; };
     const retry = await refresh();
     check(results, "priv-3: a list that does not match its signature is asked for once more past the cache, then accepted",
-      retry.notice === null && (await getSaved()).fetchedAt > good.fetchedAt && urls.some((x) => x.includes("_expected=")), urls.join(" "));
+      retry.notice === null && (await getSaved()).fetchedAt > beforeRetry && urls.some((x) => x.includes("_expected=")), urls.join(" "));
 
     // Rollback: a verified list older than the saved one is refused.
     serveFn = unchanged;
@@ -319,12 +353,15 @@ try {
     await delSaved();
     serveFn = () => ({ ...unchanged(), records: swap });
     await sw(() => engineHost.reset());
-    const first = await sw(() => engineHost.call("languages", {}).then(() => "no error", (e) => e.message));
+    const firstL = await sw(() => engineHost.call("languages", {}).then((r) => ({ notice: r.notice, listed: r.listed,
+      installed: r.pairs.filter((p) => p.installed).map((p) => `${p.from}-${p.to}${p.orphan ? "" : "?"}`) }), (e) => ({ notice: "threw " + e.message })));
+    const first = firstL.notice || "";
     const none = await getSaved();
     const inst = await sw(() => engineHost.call("translate", { from: "da", to: "en", items: [{ text: "God morgen.", html: false }] }).then((r) => r.texts[0], (e) => "ERR " + e.message));
     const newPair = await sw(() => engineHost.call("route", { from: "fi", to: "en" }).then((r) => JSON.stringify(r), (e) => e.message));
-    check(results, "priv-3: first run with a list that does not verify → nothing saved, a clear error",
-      /could not be verified, so no language models can be downloaded now/.test(first) && none === null, `${first}; saved ${JSON.stringify(none)}`);
+    check(results, "priv-3: first run with a list that does not verify → nothing saved, a clear error, installed languages still listed",
+      /^Mozilla's model list could not be verified, so no language models can be downloaded now/.test(first) && none === null
+      && firstL.listed === false && firstL.installed.includes("da-en"), `${first}; listed ${firstL.listed}; installed ${firstL.installed}; saved ${JSON.stringify(none)}`);
     check(results, "priv-3: … and the installed da→en still translates, a new pair says why it can't", !inst.startsWith("ERR") && /could not be verified/.test(newPair), `${inst} | ${newPair}`);
 
     await b.context.unroute(RECORDS, settings);

@@ -96,8 +96,10 @@ Things to know:
   *granted* patterns (`WebExtensionContext::corsDisablingPatterns`), and `<all_urls>` from the content scripts is
   already requested, so users who chose "Always Allow on Every Website" need nothing new. Safari does not list host
   permissions in its install prompt. If the chain can't be read, the list is not verified and not used: there is
-  no fallback that skips the chain. A root change at Mozilla would stop list updates until the pinned hash
-  (`ROOT_SHA256` in signature.js) is updated.
+  no fallback that skips the chain (the Languages page then names the host to allow). Like Firefox, every entry of
+  the metadata's `signatures` (up to 4; `signature` when there is none) is tried and the first that verifies counts:
+  around key rotations Mozilla lists more than one, and not all of them match the current list. A root change at
+  Mozilla would stop list updates until the pinned hash (`ROOT_SHA256` in signature.js) is updated.
 
 ## When something fails in Safari
 

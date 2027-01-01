@@ -78,7 +78,8 @@ updating and uninstalling.
 - The chain's host sends no CORS header, so the extension asks for website access to that one host
   (`host_permissions`); it reads nothing there but the chain file. Safari grants it with "Always Allow on Every
   Website". If you allow the extension only on some sites, Safari may not let it read the chain, and the model list
-  cannot be verified: installed languages keep working, new ones can't be downloaded until you allow that host.
+  cannot be verified: the Languages page names the host to allow, installed languages keep working, and new ones
+  can't be downloaded until you allow it.
 - What Mozilla does learn from those requests: your IP address, which language pairs you download (each model file
   has its own address, so the pair is visible), and when the extension fetches the model list (at most once a day,
   and only when the extension is used). Download the languages you need on the Languages page ahead of time if you

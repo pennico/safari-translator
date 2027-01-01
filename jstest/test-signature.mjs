@@ -233,6 +233,14 @@ eq("real: x5u is allowed", CS.chainUrlAllowed(SIG.x5u), true);
   // injected one must not ride along with a verified list: the full record list Mozilla serves has no tombstones.
   const tomb = [...clone(RECORDS), { ...clone(RECORDS.find((x) => x.sourceLanguage === "sv" && x.fileType === "model")),
     id: "ffffffff-0000-4000-8000-000000000000", sourceLanguage: "da", version: "9.0", deleted: true }];
+  {
+    // Mozilla's metadata lists candidates in `signatures` (the engine tries each, like Firefox); in the capture the
+    // second one does not match this list, so trying only one fixed entry would refuse a genuine list.
+    const all = JSON.parse(readFileSync(fx("collection.json"), "utf8")).data.signatures || [];
+    report("real: metadata has 2 entries in signatures", all.length === 2, `${all.length} entries`);
+    if (all[0]) await accepts("real: signatures[0] verifies", () => real({ signature: all[0] }));
+    if (all[1]) await refuses("real: signatures[1] does not match this list -> signature", () => real({ signature: all[1] }), "signature");
+  }
   await refuses("real: an added record flagged deleted (unsigned) -> input", () => real({ records: tomb }), "input");
   await refuses("real: a signed record flagged deleted: false -> input", () => real({ records: RECORDS.map((r, i) => (i === 0 ? { ...r, deleted: false } : r)) }), "input");
   await refuses("real: a null record -> input (not a TypeError)", () => real({ records: [...RECORDS, null] }), "input");

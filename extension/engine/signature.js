@@ -160,8 +160,10 @@ var ContentSignature = (() => {
       // GeneralizedTime as RFC 5280 allows it: seconds, Z, no fractions
     } else fail("der", "bad time");
     const [y, mo, d, h, mi, se] = m.slice(1).map(Number);
-    const t = Date.UTC(y, mo - 1, d, h, mi, se);
-    const back = new Date(t);
+    const back = new Date(0);
+    back.setUTCFullYear(y, mo - 1, d); // not Date.UTC: it reads years 0-99 as 1900-1999
+    back.setUTCHours(h, mi, se, 0);
+    const t = back.getTime();
     if (back.getUTCMonth() !== mo - 1 || back.getUTCDate() !== d || h > 23 || mi > 59 || se > 59) fail("der", "bad time");
     return t;
   }
