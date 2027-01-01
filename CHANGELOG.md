@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2027-01-01
+Mozilla's model list is now verified the way Firefox verifies it, and Chinese, Japanese, Korean, Arabic and Hebrew
+pages translate into English with their formatting kept.
 
 Security
 - Mozilla's model list is checked against its content signature before it is saved or used, as Firefox does: ECDSA
